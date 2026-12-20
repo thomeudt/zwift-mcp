@@ -301,3 +301,12 @@ Phasendaten meldet das Dashboard keine aktive Phase.
 In MetricCore lässt sich ein über MCP gespeicherter Tagesplan unter **Admin
 und Prep** für das gewählte Datum ins JSON-Feld laden. **Plan laden &
 Formular füllen** übernimmt ihn wie beim manuellen Import in das Formular.
+
+### Morgencheck
+
+Vor der Tagesplanung die gemeldeten Ist-Werte mit `log_write` für das gleiche
+Datum speichern. Verwende `sleep_h`, `stress` und bei Bedarf
+`morning_check.energy`, `morning_check.soreness` und
+`morning_check.discomfort`. Sende `morning_weight_kg` nur bei einer Messung.
+Danach den vereinbarten Tagesplan getrennt mit `save_daily_plan` sichern.
+Bei Ergänzungen an `log_write` nur die geänderten Felder übergeben.

@@ -19,6 +19,13 @@ export const changes = z.strictObject({
   stress: str,
   sleep_h: num,
   morning_weight_kg: num,
+  morning_check: z
+    .strictObject({
+      energy: z.string().trim().min(1).max(500).optional(),
+      soreness: z.string().trim().min(1).max(500).optional(),
+      discomfort: z.string().trim().min(1).max(500).optional(),
+    })
+    .optional(),
   gym: z
     .strictObject({
       done: bool,

@@ -80,6 +80,30 @@ it('appends gym sets while preserving ride fields', async () => {
   await metric.write(date, { gym: { sets: [extra] } }, true);
   calls.done();
 });
+it('records a morning check separately and retains it when later actuals arrive', async () => {
+  const check = { energy: 'fit', soreness: 'none', discomfort: 'none' };
+  const morning = { date, sleep_h: 8, stress: 'grün', morning_check: check };
+  const entry = { ...row, data: morning };
+  const ride = { done: true, NP_W: 190 };
+  const calls = api()
+    .get('/api/actuals?limit=30&offset=0')
+    .reply(200, page([]))
+    .post('/api/actuals', morning)
+    .reply(201, { id: row.id })
+    .get('/api/actuals?limit=30&offset=0')
+    .reply(200, page([entry]))
+    .put('/api/actuals/42', { ...morning, ride })
+    .reply(200, { changes: 1 })
+    .get('/api/actuals?limit=30&offset=0')
+    .reply(200, page([{ ...entry, data: { ...morning, ride } }]))
+    .put('/api/actuals/42', { ...morning, ride, morning_check: { ...check, energy: 'tired' } })
+    .reply(200, { changes: 1 });
+  await metric.write(date, { sleep_h: 8, stress: 'grün', morning_check: check });
+  await metric.write(date, { ride });
+  await metric.write(date, { morning_check: { energy: 'tired' } });
+  calls.done();
+});
+
 it('stops at an older date and creates a new day', async () => {
   const calls = api()
     .get('/api/actuals?limit=30&offset=0')

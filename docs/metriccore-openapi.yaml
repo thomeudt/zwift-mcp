@@ -1198,6 +1198,13 @@ components:
           type: number
         morning_weight_kg:
           type: number
+        morning_check:
+          type: object
+          description: Subjektive Angaben des Morgenchecks. Nicht erhobene Werte werden weggelassen.
+          properties:
+            energy: { type: string, minLength: 1, maxLength: 500 }
+            soreness: { type: string, minLength: 1, maxLength: 500 }
+            discomfort: { type: string, minLength: 1, maxLength: 500 }
         gym:
           type: object
           properties:

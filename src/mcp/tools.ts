@@ -274,7 +274,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'log_write',
-    'Merge changes into a training day. Explicit arrays replace previous arrays. Use gym_append_sets for additional sets. Optionally import a cycling activity.',
+    'Merge reported actuals into a training day. Before saving a daily plan, use this tool to record reported sleep_h, stress, morning_check (energy, soreness, discomfort), and morning_weight_kg if measured. Send only fields that should change. Explicit arrays replace existing arrays. Use gym_append_sets for additional sets. Optionally import a cycling activity.',
     { date, changes: changes.default({}), ride_from_activity_id: identifier.optional() },
     async (x) => {
       if (!x.ride_from_activity_id && !Object.keys(x.changes).length)
