@@ -2,7 +2,7 @@
 
 Der Server verbindet Claude und ChatGPT über Streamable HTTP mit deinem Training.
 Er erstellt Zwift-Workouts, plant sie über intervals.icu und verarbeitet Fahrten,
-Gym-Sätze und Tagesdaten in MetricCore. Die 19 standardmäßig aktiven Tools sind
+Gym-Sätze und Tagesdaten in MetricCore. Die 23 standardmäßig aktiven Tools sind
 über `https://<deine-domain>/mcp` erreichbar.
 
 ## Einrichtung
@@ -174,6 +174,7 @@ Google-Freigabe den Connector neu verbinden.
 | Workouts      | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                    |
 | Fahrten       | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load` |
 | Profil        | `athlete_profile`, `athlete_set_ftp`                                                     |
+| Tagesplanung  | `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `compare_daily_plan`            |
 | Trainingstage | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                    |
 | MetricCore    | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`             |
 
@@ -196,3 +197,34 @@ Der Parameter `ride_from_activity_id` übernimmt Fahrtdaten ins angegebene Datum
 Clients mit Unterstützung für Ressourcen können `zwift://athlete/zones`,
 `zwift://workouts/{id}.zwo` und `zwift://plan/week` lesen. Die Prompts heißen
 `z2_session`, `post_ride` und `weekly_review`.
+
+## Tagespläne und Soll-Ist-Vergleich
+
+Aktualisiere zuerst das MetricCore-Backend, installiere seine Abhängigkeiten
+mit `npm ci` und starte den Dienst neu. Es legt die Tabelle `daily_plans` beim
+Start in der vorhandenen SQLite-Datenbank an. Sichere die Datenbank zuvor.
+Die vorhandene Tabelle `actuals` bleibt unverändert. Aktualisiere danach den
+MCP-Container wie oben beschrieben und lade die Tools im Connector neu.
+
+- `save_daily_plan` erwartet unter `plan` ein vollständiges
+  [DAY_PLAN-v1-Objekt](test/fixtures/day-plan.json). Pro Konto und Datum
+  existiert ein Plan. Der Aufruf ersetzt ihn vollständig. Lies vor einer
+  Änderung den gespeicherten Stand und verwende für die Änderung `status: "updated"`.
+- `get_daily_plan` und `compare_daily_plan` verwenden ohne `date` den heutigen Tag.
+  Ohne Plan ist `plan` gleich `null`. Fehlt eine der beiden Seiten, liefert
+  der Vergleich die vorhandene Seite und `comparison: null`.
+- `list_daily_plans` erwartet `from` und `to` als ISO-Datum und liefert die
+  gespeicherten Pläne für bis zu 366 Tage inklusive beider Grenzen.
+- `compare_daily_plan` berechnet IST minus SOLL für Satzanzahl, Fahrtdaten
+  und Makros. Ein positiver Wert bei der Pulsdrift bedeutet eine Überschreitung
+  des Grenzwerts in Prozentpunkten. Fehlende Messwerte bleiben `null`.
+
+Beispiel für den Chat
+
+> Lies zuerst meinen Plan für morgen. Übernimm die besprochenen Änderungen
+> und speichere den vollständigen Tagesplan nach meiner Bestätigung.
+> Vergleiche außerdem das heutige Training mit den heutigen Vorgaben.
+
+Das Speichern eines Tagesplans löst weder einen Kalender-Upload noch eine
+Änderung der Ist-Daten oder der FTP aus. Nutze dafür getrennt
+`workout_schedule`, `log_write` oder `athlete_set_ftp`.

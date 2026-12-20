@@ -207,6 +207,7 @@ export function importedRide(a: z.infer<typeof activity>) {
     ...(typeof duration === 'number' && { duration_min: Math.round(duration / 60) }),
     ...(typeof a.icu_weighted_avg_watts === 'number' && { NP_W: a.icu_weighted_avg_watts }),
     ...(typeof a.average_heartrate === 'number' && { avg_HR: a.average_heartrate }),
+    ...(typeof a.average_cadence === 'number' && { cadence_rpm: a.average_cadence }),
     ...(typeof a.decoupling === 'number' && {
       HR_drift_pct: a.decoupling,
       HF_drift_pct: a.decoupling,

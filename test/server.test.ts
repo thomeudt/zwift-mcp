@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { generateKeyPair, SignJWT, createLocalJWKSet, exportJWK } from 'jose';
 import { it, expect, vi } from 'vitest';
@@ -144,7 +145,7 @@ it.each(['DCR', 'CIMD'])(
         new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers } }),
       );
       const tools = (await client.listTools()).tools;
-      expect(tools).toHaveLength(19);
+      expect(tools).toHaveLength(23);
       expect(JSON.stringify(tools)).not.toContain('\\u{');
 
       expect(handshake.mock.calls).toEqual(
@@ -161,7 +162,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 19 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 23 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],
@@ -241,6 +242,47 @@ it.each(['DCR', 'CIMD'])(
         ).structuredContent,
       ).toMatchObject({ id: 5 });
       mc.done();
+      const plan = JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8'));
+      const path = '/api/daily-plans/' + plan.date;
+      const plans = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + id_token },
+      })
+        .put(path, plan)
+        .reply(200, { plan })
+        .get(path)
+        .twice()
+        .reply(200, { plan })
+        .get('/api/daily-plans?from=2026-12-19&to=2026-12-20')
+        .reply(200, { items: [plan] })
+        .get('/api/actuals?limit=30&offset=0')
+        .reply(200, {
+          items: [{ id: 7, date: plan.date, data: { date: plan.date, ride: { NP_W: 155 } } }],
+          pagination: { hasMore: false, nextOffset: null },
+        });
+      const call = async (name: string, args: Record<string, unknown>) =>
+        (await client.callTool({ name, arguments: args })).structuredContent;
+      expect(tools.find((t) => t.name === 'save_daily_plan')?.annotations).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+      });
+      expect(await call('save_daily_plan', { plan })).toMatchObject({ plan });
+      expect(await call('get_daily_plan', { date: plan.date })).toMatchObject({ plan });
+      expect(await call('list_daily_plans', { from: '2026-12-19', to: plan.date })).toEqual({
+        items: [plan],
+      });
+      expect(await call('compare_daily_plan', { date: plan.date })).toMatchObject({
+        comparison: { ride: { metrics: { NP_W: { delta: 5 } } } },
+      });
+      expect(
+        (
+          await client.callTool({
+            name: 'save_daily_plan',
+            arguments: { plan: { ...plan, gym: {} } },
+          })
+        ).isError,
+      ).toBe(true);
+      plans.done();
       const refresh = (refresh_token: string) =>
         issue({ grant_type: 'refresh_token', refresh_token });
       const renewed = (await (await refresh(tokens.refresh_token)).json()) as {

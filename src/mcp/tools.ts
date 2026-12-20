@@ -5,6 +5,7 @@ import { identifier, importedRide } from '../adapters/intervals.js';
 import { changes, gymSet } from '../adapters/metriccore.js';
 import { adapter as strava } from '../adapters/strava.js';
 import { adapter as zwift } from '../adapters/zwiftUnofficial.js';
+import { dailyPlan } from '../engine/dailyPlan.js';
 import { workout } from '../engine/workout.js';
 import { serialize, type Context } from './context.js';
 
@@ -16,6 +17,9 @@ function summary(name: string, result: Result) {
   const count = Array.isArray(result.items) ? result.items.length + ' items.' : '';
   const fields = [
     'date',
+    'status',
+    'has_plan',
+    'has_actuals',
     'duration_sec',
     'IF',
     'TSS',
@@ -57,7 +61,11 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
         annotations: {
           readOnlyHint: read,
           openWorldHint: mode !== 'local',
-          destructiveHint: mode === 'delete' || name === 'log_write' || name === 'athlete_set_ftp',
+          destructiveHint:
+            mode === 'delete' ||
+            name === 'save_daily_plan' ||
+            name === 'log_write' ||
+            name === 'athlete_set_ftp',
           idempotentHint: mode !== 'append',
         },
       },
@@ -196,6 +204,31 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     },
     (x) => planner.update(x.kind, x.ftp_w, x.reschedule_future, today),
     'write',
+  );
+  add(
+    'save_daily_plan',
+    'Create or fully replace one DAY_PLAN v1 in MetricCore. Does not change actuals or schedule workouts. Read the current plan before updating.',
+    { plan: dailyPlan },
+    ({ plan }) => metric.savePlan(plan),
+    'write',
+  );
+  add(
+    'get_daily_plan',
+    'Read a saved MetricCore plan for a date. Returns null when absent.',
+    { date: date.default(today) },
+    ({ date }) => metric.getPlan(date),
+  );
+  add(
+    'list_daily_plans',
+    'Read saved MetricCore plans in chronological order over an inclusive range of up to 366 days.',
+    range,
+    ({ from, to }) => metric.listPlans(from, to),
+  );
+  add(
+    'compare_daily_plan',
+    'Compare a saved plan with recorded gym sets, ride, macros and supplements. Deltas are actual minus target. Missing values are null.',
+    { date: date.default(today) },
+    ({ date }) => metric.comparePlan(date),
   );
   add(
     'log_list',

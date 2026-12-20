@@ -58,3 +58,20 @@
 - Strava und die inoffizielle Zwift-API sind deaktiviert. `STRAVA_ENABLED=true`
   bzw. `ZWIFT_UNOFFICIAL=true` registriert ausschließlich die Platzhalter
   `strava_search` bzw. `events_search` mit dem Fehler `NotImplemented`.
+
+## Tagesplan
+
+- MetricCore speichert pro Nutzer und Datum den zuletzt geschriebenen vollständigen Plan.
+  Die API nutzt `PUT /api/daily-plans/{date}` und `GET` für Datum oder Zeitraum.
+  Es gibt keine Versionshistorie. Die bestehende Generierung über
+  `/api/coach/day-plan` bleibt davon unabhängig.
+- Beim Vergleich zählen Übungen mit gleichem Namen nach Entfernen äußerer
+  Leerzeichen und Vereinheitlichen der Großschreibung zusammen. Eindeutige
+  Satzangaben wie `4` oder `3x8–10` ergeben eine Zielanzahl. Freitext bleibt
+  als Vorgabe erhalten. Wiederholungen, Last, Tempo und RIR stehen im Plan
+  und in den Ist-Sätzen für die qualitative Auswertung bereit.
+- Die Antwort enthält die Planwerte und die entsprechenden Ist-Bereiche.
+  Bei ungeplanter Fahrt entfällt die Berechnung von Abweichungen für die Fahrt.
+  Für die Pulsdrift hat `HR_drift_pct` Vorrang vor `HF_drift_pct`.
+  Die Ist-Kadenz wird nur bei vorhandenem `ride.cadence_rpm` verglichen.
+  Neue Fahrtimporte übernehmen dafür die mittlere Kadenz aus `average_cadence`, sofern vorhanden.

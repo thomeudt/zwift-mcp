@@ -52,6 +52,82 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/daily-plans:
+    get:
+      operationId: listDailyPlans
+      summary: List saved plans in chronological order for up to 366 inclusive days
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Plans for the authenticated user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/DayPlan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  '/api/daily-plans/{date}':
+    parameters:
+      - name: date
+        in: path
+        required: true
+        schema: { type: string, format: date }
+    get:
+      operationId: getDailyPlan
+      summary: Read the authenticated user's saved plan for a date
+      responses:
+        '200':
+          description: Saved plan or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plan]
+                properties:
+                  plan:
+                    anyOf:
+                      - $ref: '#/components/schemas/DayPlan'
+                      - type: 'null'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    put:
+      operationId: saveDailyPlan
+      summary: Create or replace the authenticated user's complete plan for the matching date
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DayPlan' }
+      responses:
+        '200':
+          description: Saved plan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plan]
+                properties:
+                  plan: { $ref: '#/components/schemas/DayPlan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
   /api/actuals:
     get:
       tags:
@@ -1788,6 +1864,7 @@ components:
             - DAY_PLAN v1
         date:
           type: string
+          format: date
         status:
           type: string
           enum:

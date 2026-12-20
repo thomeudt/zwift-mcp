@@ -1,0 +1,53 @@
+{
+  "version": "DAY_PLAN v1",
+  "date": "2026-12-20",
+  "status": "planned",
+  "gym": {
+    "planned": true,
+    "start_time": "08:00",
+    "session_type": "A",
+    "targets": [
+      {
+        "exercise": "Row",
+        "sets": "3x8",
+        "load": "40 kg",
+        "RIR": "2",
+        "tempo": "3010"
+      }
+    ]
+  },
+  "ride": {
+    "planned": true,
+    "window": "10:00-11:00",
+    "type": "Z2",
+    "targets": {
+      "duration_min": 60,
+      "NP_W": 150,
+      "cadence_rpm": 90,
+      "HR_drift_max_pct": 5,
+      "RPE": 3
+    }
+  },
+  "nutrition": {
+    "pre_gym": {
+      "desc": "Fruit",
+      "examples": ["Banana"]
+    },
+    "lunch_hint": {
+      "canteen": "A",
+      "tips": ["Rice"]
+    },
+    "day_targets": {
+      "protein_g": 160,
+      "carbs_g": 300,
+      "fat_g": 80,
+      "notes": ""
+    }
+  },
+  "supps": {
+    "creatine_5g": true,
+    "citrulline_malat": false,
+    "caffeine": false
+  },
+  "plan_notes": ""
+}

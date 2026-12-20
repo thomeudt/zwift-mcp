@@ -1,3 +1,4 @@
+import { dailyPlan, type DailyPlan, compareDay } from '../engine/dailyPlan.js';
 import { z } from 'zod';
 import { PublicError } from '../config.js';
 const str = z.string().optional(),
@@ -33,6 +34,7 @@ export const changes = z.strictObject({
       duration_min: num,
       NP_W: num,
       avg_HR: num,
+      cadence_rpm: num,
       HF_drift_pct: num,
       HR_drift_pct: num,
       RPE: num,
@@ -105,6 +107,8 @@ export class MetricCore {
       },
       body: JSON.stringify(body),
     });
+    if (res.status === 404 && path.startsWith('daily-plans'))
+      throw new PublicError('Daily plans require the updated MetricCore backend.');
     if (!res.ok) throw new PublicError('MetricCore request failed (HTTP ' + res.status + ').');
     return object.parse(await res.json());
   }
@@ -119,6 +123,26 @@ export class MetricCore {
   }
   dashboard(date: string) {
     return this.call('coach/dashboard?date=' + date);
+  }
+  async savePlan(plan: DailyPlan) {
+    const saved = dailyPlan.parse((await this.call('daily-plans/' + plan.date, 'PUT', plan)).plan);
+    if (saved.date !== plan.date) throw new PublicError('Unexpected saved plan date.');
+    return { date: saved.date, status: saved.status, plan: saved };
+  }
+  async getPlan(date: string) {
+    const plan = dailyPlan.nullable().parse((await this.call('daily-plans/' + date)).plan);
+    if (plan && plan.date !== date) throw new PublicError('Unexpected plan date.');
+    return { date, plan, has_plan: !!plan };
+  }
+  async listPlans(from: string, to: string) {
+    if (Date.parse(to) - Date.parse(from) >= 366 * 86400000)
+      throw new PublicError('Select at most 366 days.');
+    const result = await this.call('daily-plans?' + new URLSearchParams({ from, to }));
+    return { items: z.array(dailyPlan).parse(result.items) };
+  }
+  async comparePlan(date: string) {
+    const [{ plan }, row] = await Promise.all([this.getPlan(date), this.day(date)]);
+    return compareDay(date, plan, row?.data);
   }
   async list({
     limit = 30,

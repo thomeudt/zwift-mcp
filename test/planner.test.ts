@@ -28,6 +28,15 @@ it('rescales future owned events from original targets, isolates resources and w
     .reply(200, { id: 99 });
   await planner.schedule(w, date, 'intervals', true);
   remote.done();
+  expect(await planner.update('work', 225, false, '2026-03-09')).toMatchObject({
+    reference_ftp: 250,
+    working_ftp: 225,
+    factor: 0.9,
+    updated: [],
+  });
+  const scaled = await planner.schedule(w, date, 'local', true);
+  expect(planner.read(scaled.workout_id).xml).toContain('Power="0.63"');
+  expect(planner.read(local.workout_id).xml).toContain('Power="0.7"');
   const changes = nock('https://intervals.icu')
     .get(root + '/events')
     .query({ oldest: date, newest: date, category: 'WORKOUT' })
