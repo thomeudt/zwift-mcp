@@ -1,0 +1,6 @@
+*
+!src/
+!src/**
+!tsconfig*.json
+!package*.json
+!.npmrc
