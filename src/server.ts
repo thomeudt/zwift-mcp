@@ -3,6 +3,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { pino } from 'pino';
 import type { Config } from './config.js';
+import { morningCheck } from './adapters/metriccore.js';
 import { Google } from './auth/google.js';
 import { oauth } from './auth/oauth.js';
 import { Store } from './store/db.js';
@@ -68,6 +69,7 @@ export function createApp(c: Config, store = new Store(c), google = new Google(c
   app.use(
     '/mcp',
     (req, res, next) => {
+      res.set('X-MetricCore-Morning-Check', Object.keys(morningCheck.shape).join(','));
       const hasAuthorization = Boolean(req.get('Authorization'));
       res.once('finish', () => {
         const status = res.statusCode;

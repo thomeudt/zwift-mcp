@@ -41,6 +41,9 @@ it.each(['DCR', 'CIMD'])(
     try {
       const challenge = await fetch(base + '/mcp');
       expect(challenge.status).toBe(401);
+      expect(challenge.headers.get('x-metriccore-morning-check')).toBe(
+        'energy,soreness,discomfort',
+      );
       expect(challenge.headers.get('www-authenticate')).toContain(
         config.PUBLIC_BASE_URL + '/.well-known/oauth-protected-resource',
       );
@@ -145,6 +148,23 @@ it.each(['DCR', 'CIMD'])(
         new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers } }),
       );
       const tools = (await client.listTools()).tools;
+      expect(tools.find((t) => t.name === 'log_write')?.inputSchema).toMatchObject({
+        properties: {
+          changes: {
+            properties: {
+              morning_check: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  energy: { type: 'string', minLength: 1, maxLength: 500 },
+                  soreness: { type: 'string', minLength: 1, maxLength: 500 },
+                  discomfort: { type: 'string', minLength: 1, maxLength: 500 },
+                },
+              },
+            },
+          },
+        },
+      });
       expect(tools).toHaveLength(26);
       expect(JSON.stringify(tools)).not.toContain('\\u{');
 

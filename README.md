@@ -310,3 +310,16 @@ Datum speichern. Verwende `sleep_h`, `stress` und bei Bedarf
 `morning_check.discomfort`. Sende `morning_weight_kg` nur bei einer Messung.
 Danach den vereinbarten Tagesplan getrennt mit `save_daily_plan` sichern.
 Bei Ergänzungen an `log_write` nur die geänderten Felder übergeben.
+
+Die vollständigen MCP-Schlüssel lauten `changes.morning_check.energy`,
+`changes.morning_check.soreness` und `changes.morning_check.discomfort`.
+Jeder Schlüssel ist optional. Er akzeptiert Freitext mit 1 bis 500 Zeichen
+nach dem Trimmen. Beispiele sind `fit`, `kein Muskelkater` und
+`keine Beschwerden`. Eine explizite verneinende Angabe bleibt als Text
+erhalten. Ohne Angabe das Feld weglassen. Trainingsbezogene Gelenkwerte
+unter `gym.feels` haben eine eigene Bedeutung.
+
+Mit `curl -si https://mcmcp.cloudfleet.de/mcp` lässt sich der Serverstand
+ohne Anmeldung prüfen. Der Header `X-MetricCore-Morning-Check` nennt die
+drei Schlüssel. Die Tool-Liste des verbundenen Clients anschließend
+aktualisieren und das Schema von `log_write` prüfen.

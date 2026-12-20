@@ -14,18 +14,35 @@ export const gymSet = z.strictObject({
   RIR: str,
   tempo: str,
 });
+export const morningCheck = z.strictObject({
+  energy: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .describe('Reported energy, e.g. fit or tired. Omit if unreported.')
+    .optional(),
+  soreness: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .describe('Reported muscle soreness, e.g. none or sore quadriceps. Omit if unreported.')
+    .optional(),
+  discomfort: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .describe('Reported general complaints, e.g. none or stiff neck. Omit if unreported.')
+    .optional(),
+});
 export const changes = z.strictObject({
   version: str,
   stress: str,
   sleep_h: num,
   morning_weight_kg: num,
-  morning_check: z
-    .strictObject({
-      energy: z.string().trim().min(1).max(500).optional(),
-      soreness: z.string().trim().min(1).max(500).optional(),
-      discomfort: z.string().trim().min(1).max(500).optional(),
-    })
-    .optional(),
+  morning_check: morningCheck.optional(),
   gym: z
     .strictObject({
       done: bool,
