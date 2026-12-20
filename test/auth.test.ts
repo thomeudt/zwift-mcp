@@ -57,8 +57,8 @@ it('verifies, caches, renews and encrypts Google credentials', async () => {
     store,
     createLocalJWKSet({ keys: [await exportJWK(publicKey)] }),
   );
-  const token = (exp: number) =>
-    new SignJWT({ email: 'test@example.org', email_verified: true })
+  const token = (exp: number, email = 'test@example.org') =>
+    new SignJWT({ email, email_verified: true })
       .setSubject('1')
       .setAudience(config.GOOGLE_CLIENT_ID)
       .setIssuer('https://accounts.google.com')
@@ -66,6 +66,12 @@ it('verifies, caches, renews and encrypts Google credentials', async () => {
       .setProtectedHeader({ alg: 'RS256' })
       .sign(privateKey);
   const api = nock('https://oauth2.googleapis.com');
+  api.post('/token').reply(200, {
+    refresh_token: 'private-refresh',
+    id_token: await token(now() + 3600, 'other@example.org'),
+  });
+  await expect(google.exchange({})).rejects.toMatchObject({ reason: 'email_not_allowed' });
+  expect(store.get('google', '1')).toBeUndefined();
   const first = await token(now() + 3600),
     second = await token(now() + 7200);
   api.post('/token').reply(200, { refresh_token: 'private-refresh', id_token: first });

@@ -11,7 +11,8 @@ import { z } from 'zod';
 import { redirects, type Config } from '../config.js';
 import { hash, random, type Store } from '../store/db.js';
 import { allowed, cimd } from './cimd.js';
-import type { Google, Identity } from './google.js';
+import type { Logger } from 'pino';
+import { GoogleFailure, type Google, type Identity } from './google.js';
 
 declare module 'express-serve-static-core' {
   interface Request {
@@ -36,7 +37,13 @@ const lifetime = 30 * 86400;
 export const pkce = (verifier: string, challenge: string) =>
   /^[a-zA-Z0-9._~-]{43,128}$/.test(verifier) && hash(verifier) === challenge;
 
-export function oauth(app: Express, c: Config, store: Store, google: Google): RequestHandler {
+export function oauth(
+  app: Express,
+  c: Config,
+  store: Store,
+  google: Google,
+  logger: Logger,
+): RequestHandler {
   const base = c.PUBLIC_BASE_URL,
     resource = base + '/mcp';
   const metadata = base + '/.well-known/oauth-protected-resource';
@@ -129,25 +136,31 @@ export function oauth(app: Express, c: Config, store: Store, google: Google): Re
     }
   });
   app.get('/oauth/google/callback', async (req, res) => {
+    let stage = req.query.error ? 'google_denied' : 'callback_parameters';
     try {
       const { state, code } = z
         .object({ state: z.string().regex(/^[\w-]{43}$/), code: z.string().min(1) })
         .parse(req.query);
+      stage = 'invalid_or_expired_state';
       const pending = store.get<Pending>('pending', hash(state), true);
       const name = '__Host-oauth-' + state;
       const cookie = req.headers.cookie
         ?.split(/;\s*/)
         .find((x) => x.startsWith(name + '='))
         ?.slice(name.length + 1);
-      if (!pending || !cookie || hash(cookie) !== pending.browser) throw Error();
+      if (!pending) throw Error();
+      stage = 'browser_cookie';
+      if (!cookie || hash(cookie) !== pending.browser) throw Error();
       res.clearCookie(name, { secure: true, path: '/' });
       const { auth, verifier } = pending;
+      stage = 'google_exchange';
       const user = await google.exchange({
         grant_type: 'authorization_code',
         code,
         code_verifier: verifier,
         redirect_uri: google.callback,
       });
+      stage = 'issue_code';
       const ticket = random();
       store.put('codes', hash(ticket), { auth, user }, 60);
       const redirect = new URL(auth.redirect_uri);
@@ -155,7 +168,12 @@ export function oauth(app: Express, c: Config, store: Store, google: Google): Re
       redirect.searchParams.set('iss', base);
       if (auth.state !== undefined) redirect.searchParams.set('state', auth.state);
       res.redirect(redirect.href);
-    } catch {
+    } catch (error) {
+      // Only fixed reason codes may cross the logging boundary.
+      logger.warn(
+        { reason: error instanceof GoogleFailure ? error.reason : stage },
+        'Google callback rejected',
+      );
       res.status(403).json({ error: 'access_denied' });
     }
   });

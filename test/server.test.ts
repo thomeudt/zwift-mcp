@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { generateKeyPair, SignJWT, createLocalJWKSet, exportJWK } from 'jose';
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import nock from 'nock';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -23,7 +23,7 @@ it('discovers, registers, authorizes once, builds over HTTP, reads resources and
   nock('https://oauth2.googleapis.com')
     .post('/token')
     .reply(200, { refresh_token: 'google-refresh', id_token });
-  const { app } = createApp(config, db, google);
+  const { app, logger } = createApp(config, db, google);
   const listener = app.listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const address = listener.address();
@@ -64,6 +64,16 @@ it('discovers, registers, authorizes once, builds over HTTP, reads resources and
         redirect: 'manual',
       });
     expect((await auth(redirect_uri + '/extra')).status).toBe(400);
+    const warning = vi.spyOn(logger, 'warn');
+    const failed = await auth(redirect_uri);
+    const failedState = new URL(failed.headers.get('location')!).searchParams.get('state');
+    const rejected = await fetch(base + '/oauth/google/callback?code=private&state=' + failedState);
+    expect(rejected.status).toBe(403);
+    expect(await rejected.json()).toEqual({ error: 'access_denied' });
+    expect(warning.mock.calls).toEqual([
+      [{ reason: 'browser_cookie' }, 'Google callback rejected'],
+    ]);
+    warning.mockRestore();
     const start = await auth(redirect_uri);
     const state = new URL(start.headers.get('location')!).searchParams.get('state');
     const callback = await fetch(base + '/oauth/google/callback?code=ok&state=' + state, {

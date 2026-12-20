@@ -4,7 +4,25 @@ import { PublicError, type Config } from '../config.js';
 import { now, type Store } from '../store/db.js';
 
 export type Identity = { sub: string; email: string };
-const reconnect = () => new PublicError('Google authorization expired. Reconnect the connector.');
+export class GoogleFailure extends PublicError {
+  constructor(
+    readonly reason:
+      | 'google_invalid_client'
+      | 'google_token_exchange'
+      | 'google_id_token'
+      | 'google_claims'
+      | 'email_not_allowed'
+      | 'subject_mismatch'
+      | 'google_invalid_grant'
+      | 'missing_refresh_token',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+const reconnect = (
+  reason: 'google_invalid_grant' | 'missing_refresh_token' = 'missing_refresh_token',
+) => new GoogleFailure(reason, 'Google authorization expired. Reconnect the connector.');
 export class Google {
   private cache = new Map<string, { token: string; exp: number }>();
   private pending = new Map<string, Promise<string>>();
@@ -37,24 +55,34 @@ export class Google {
         refresh_token: z.string().min(1).optional(),
       })
       .parse(await response.json());
-    if (result.error === 'invalid_grant') throw reconnect();
-    if (!response.ok || !result.id_token) throw new PublicError('Google token exchange failed.');
+    if (result.error === 'invalid_grant') throw reconnect('google_invalid_grant');
+    if (!response.ok || !result.id_token)
+      throw new GoogleFailure(
+        result.error === 'invalid_client' ? 'google_invalid_client' : 'google_token_exchange',
+        'Google token exchange failed.',
+      );
     const { payload } = await jwtVerify(result.id_token, this.jwks, {
       issuer: ['https://accounts.google.com', 'accounts.google.com'],
       audience: c.GOOGLE_CLIENT_ID,
       algorithms: ['RS256'],
       requiredClaims: ['exp', 'sub'],
+    }).catch(() => {
+      throw new GoogleFailure('google_id_token', 'Google ID token verification failed.');
     });
-    const { sub, email, exp } = z
+    const claims = z
       .object({
         sub: z.string().min(1),
         email: z.email().toLowerCase(),
         email_verified: z.literal(true),
         exp: z.number(),
       })
-      .parse(payload);
-    if (!c.ALLOWED_EMAILS.includes(email) || (expectedSub && expectedSub !== sub))
-      throw new PublicError('Account not authorized.');
+      .safeParse(payload);
+    if (!claims.success) throw new GoogleFailure('google_claims', 'Invalid Google identity.');
+    const { sub, email, exp } = claims.data;
+    if (!c.ALLOWED_EMAILS.includes(email))
+      throw new GoogleFailure('email_not_allowed', 'Account not authorized.');
+    if (expectedSub && expectedSub !== sub)
+      throw new GoogleFailure('subject_mismatch', 'Account not authorized.');
     if (result.refresh_token)
       this.store.put('google', sub, this.store.seal(sub, result.refresh_token));
     else if (!this.store.get('google', sub)) throw reconnect();

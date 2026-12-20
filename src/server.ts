@@ -44,7 +44,7 @@ export function createApp(c: Config, store = new Store(c), google = new Google(c
   });
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
   app.use(['/token', '/register'], express.json({ limit: '32kb' }));
-  const bearer = oauth(app, c, store, google);
+  const bearer = oauth(app, c, store, google, logger);
   app.use(
     '/mcp',
     (req, res, next) => {
