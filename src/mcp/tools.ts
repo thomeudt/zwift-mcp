@@ -18,6 +18,8 @@ function summary(name: string, result: Result) {
   const fields = [
     'date',
     'status',
+    'plan_id',
+    'version',
     'has_plan',
     'has_actuals',
     'duration_sec',
@@ -63,6 +65,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
           openWorldHint: mode !== 'local',
           destructiveHint:
             mode === 'delete' ||
+            name === 'save_masterplan' ||
             name === 'save_daily_plan' ||
             name === 'log_write' ||
             name === 'athlete_set_ftp',
@@ -204,6 +207,34 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     },
     (x) => planner.update(x.kind, x.ftp_w, x.reschedule_future, today),
     'write',
+  );
+  const revision = z.int().min(1).max(2147483647);
+  add(
+    'get_masterplan',
+    'Read the selected strategic plan as Markdown. Optionally select a section such as strategy, goals, or training.macrocycle and a historical version.',
+    { section: z.string().min(1).max(128).optional(), version: revision.optional() },
+    ({ section, version }) => metric.masterplan(section, version),
+  );
+  add(
+    'save_masterplan',
+    'Publish a new revision of the selected strategic plan. Read get_masterplan first and pass its plan_id and version as expected_version. Optionally pass the next version. Preserve omitted sections; each submitted fenced JSON section replaces its field. Free Markdown updates strategy. Changes feed the dashboard and coach.',
+    {
+      plan_id: z.string().min(1).max(256),
+      expected_version: revision.max(2147483646),
+      version: revision.min(2).optional(),
+      markdown: z.string().min(1).max(262144),
+    },
+    (input) => metric.saveMasterplan(input),
+    'write',
+  );
+  add(
+    'get_masterplan_history',
+    'List revision numbers and timestamps for the selected masterplan, newest first. Retrieve a previous revision with get_masterplan.',
+    {
+      limit: z.int().min(1).max(100).default(30),
+      offset: z.int().min(0).max(999999999).default(0),
+    },
+    ({ limit, offset }) => metric.masterplanHistory(limit, offset),
   );
   add(
     'save_daily_plan',

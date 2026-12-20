@@ -145,7 +145,7 @@ it.each(['DCR', 'CIMD'])(
         new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers } }),
       );
       const tools = (await client.listTools()).tools;
-      expect(tools).toHaveLength(23);
+      expect(tools).toHaveLength(26);
       expect(JSON.stringify(tools)).not.toContain('\\u{');
 
       expect(handshake.mock.calls).toEqual(
@@ -162,7 +162,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 23 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 26 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],
@@ -282,6 +282,34 @@ it.each(['DCR', 'CIMD'])(
           })
         ).isError,
       ).toBe(true);
+      const revision = {
+        plan_id: 'test-plan',
+        expected_version: 1,
+        version: 2,
+        markdown: 'Build endurance',
+      };
+      const masterplan = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + id_token },
+      })
+        .get('/api/coach/masterplan?section=strategy&version=1')
+        .reply(200, { plan_id: revision.plan_id, version: 1, markdown: 'Previous strategy' })
+        .put('/api/coach/masterplan', revision)
+        .reply(200, { plan_id: revision.plan_id, version: 2 })
+        .put('/api/coach/masterplan', revision)
+        .reply(409, { error: 'version_conflict' })
+        .get('/api/coach/masterplan/history?limit=30&offset=0')
+        .reply(200, { items: [{ version: 2 }, { version: 1 }] });
+      expect(await call('get_masterplan', { section: 'strategy', version: 1 })).toMatchObject({
+        version: 1,
+      });
+      expect(await call('save_masterplan', revision)).toMatchObject({ version: 2 });
+      expect(
+        (await client.callTool({ name: 'save_masterplan', arguments: revision })).isError,
+      ).toBe(true);
+      expect(await call('get_masterplan_history', {})).toEqual({
+        items: [{ version: 2 }, { version: 1 }],
+      });
+      masterplan.done();
       plans.done();
       const refresh = (refresh_token: string) =>
         issue({ grant_type: 'refresh_token', refresh_token });

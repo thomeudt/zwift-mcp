@@ -107,6 +107,27 @@ export class MetricCore {
       },
       body: JSON.stringify(body),
     });
+    if (path.startsWith('coach/masterplan')) {
+      if (res.status === 409)
+        throw new PublicError(
+          'Masterplan version or selection changed. Reload the plan and reapply your changes.',
+        );
+      if (res.status === 404) {
+        const error = object.safeParse(await res.json().catch(() => undefined));
+        const code = error.success ? error.data.error : undefined;
+        if (
+          code === 'version_not_found' ||
+          code === 'section_not_found' ||
+          code === 'no_plan_selected'
+        )
+          throw new PublicError('Masterplan: ' + code.replaceAll('_', ' ') + '.');
+        throw new PublicError('Masterplan requires the updated MetricCore backend.');
+      }
+      if (res.status === 400)
+        throw new PublicError(
+          'Invalid masterplan revision or structured section. Check the version and preserve the JSON section format.',
+        );
+    }
     if (res.status === 404 && path.startsWith('daily-plans'))
       throw new PublicError('Daily plans require the updated MetricCore backend.');
     if (!res.ok) throw new PublicError('MetricCore request failed (HTTP ' + res.status + ').');
@@ -123,6 +144,26 @@ export class MetricCore {
   }
   dashboard(date: string) {
     return this.call('coach/dashboard?date=' + date);
+  }
+  masterplan(section?: string, version?: number) {
+    const query = new URLSearchParams();
+    if (section !== undefined) query.set('section', section);
+    if (version !== undefined) query.set('version', String(version));
+    return this.call('coach/masterplan?' + query);
+  }
+  saveMasterplan(revision: {
+    markdown: string;
+    plan_id: string;
+    expected_version: number;
+    version?: number;
+  }) {
+    return this.call('coach/masterplan', 'PUT', revision);
+  }
+  masterplanHistory(limit: number, offset: number) {
+    return this.call(
+      'coach/masterplan/history?' +
+        new URLSearchParams({ limit: String(limit), offset: String(offset) }),
+    );
   }
   async savePlan(plan: DailyPlan) {
     const saved = dailyPlan.parse((await this.call('daily-plans/' + plan.date, 'PUT', plan)).plan);

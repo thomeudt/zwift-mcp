@@ -2,7 +2,7 @@
 
 Der Server verbindet Claude und ChatGPT über Streamable HTTP mit deinem Training.
 Er erstellt Zwift-Workouts, plant sie über intervals.icu und verarbeitet Fahrten,
-Gym-Sätze und Tagesdaten in MetricCore. Die 23 standardmäßig aktiven Tools sind
+Gym-Sätze und Tagesdaten in MetricCore. Die 26 standardmäßig aktiven Tools sind
 über `https://<deine-domain>/mcp` erreichbar.
 
 ## Einrichtung
@@ -174,6 +174,7 @@ Google-Freigabe den Connector neu verbinden.
 | Workouts      | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                    |
 | Fahrten       | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load` |
 | Profil        | `athlete_profile`, `athlete_set_ftp`                                                     |
+| Masterplan    | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                            |
 | Tagesplanung  | `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `compare_daily_plan`            |
 | Trainingstage | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                    |
 | MetricCore    | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`             |
@@ -200,11 +201,36 @@ Clients mit Unterstützung für Ressourcen können `zwift://athlete/zones`,
 
 ## Tagespläne und Soll-Ist-Vergleich
 
-Aktualisiere zuerst das MetricCore-Backend, installiere seine Abhängigkeiten
-mit `npm ci` und starte den Dienst neu. Es legt die Tabelle `daily_plans` beim
-Start in der vorhandenen SQLite-Datenbank an. Sichere die Datenbank zuvor.
-Die vorhandene Tabelle `actuals` bleibt unverändert. Aktualisiere danach den
-MCP-Container wie oben beschrieben und lade die Tools im Connector neu.
+**Implementiert** sind `DAY_PLAN v1`, die dauerhafte Speicherung und der
+SOLL-IST-Vergleich. Laut [OpenAPI-Spezifikation](docs/metriccore-openapi.yaml)
+generiert `POST /api/coach/day-plan` einen Plan. MetricCore speichert ihn über
+`PUT /api/daily-plans/{date}` in `daily_plans` pro Nutzer und Datum. Die beiden
+GET-Routen liefern einen einzelnen Plan oder einen Zeitraum. Der MCP-Server
+vergleicht den Plan mit den getrennt gespeicherten Ist-Daten aus `actuals`.
+
+### Coaching-Ablauf
+
+1. Vor jeder Tagesplanung und vor Änderungen mit `get_daily_plan` den aktuellen
+   Stand lesen. Nur eine erfolgreiche Antwort mit `plan: null` bedeutet, dass
+   kein Plan vorliegt. Bei einem Abruffehler keinen bestehenden Plan überschreiben.
+2. Den vereinbarten Plan vollständig mit `save_daily_plan` speichern. Für neue
+   Pläne `planned` verwenden. Bei Änderungen alle unveränderten Angaben aus
+   dem gelesenen Plan übernehmen und den Status auf `updated` setzen.
+3. Für Wochenplanung und Rückblick mit `list_daily_plans` die Sollwerte laden.
+   Für Tagesabschluss und Adhärenz mit `compare_daily_plan` die Abweichungen
+   prüfen und bei der nächsten Planung berücksichtigen. Fehlende Ist-Werte
+   bleiben unbekannt und zählen nicht als ausgefallenes Training.
+
+Vor Erweiterungsvorschlägen zuerst `tools/list` samt Beschreibungen und
+Eingabeschemas mit der vollständigen OpenAPI-Spezifikation abgleichen.
+Tool-Registrierung, Nutzung im Coaching und Erreichbarkeit der jeweiligen
+Installation getrennt bewerten.
+
+### Schnittstellen und Betrieb
+
+Bei der Ersteinrichtung das MetricCore-Backend mit `npm ci` installieren und
+nach einer Datenbanksicherung starten. Es legt `daily_plans` automatisch an.
+Danach den MCP-Container starten und die Tools im Connector laden.
 
 - `save_daily_plan` erwartet unter `plan` ein vollständiges
   [DAY_PLAN-v1-Objekt](test/fixtures/day-plan.json). Pro Konto und Datum
@@ -216,7 +242,8 @@ MCP-Container wie oben beschrieben und lade die Tools im Connector neu.
 - `list_daily_plans` erwartet `from` und `to` als ISO-Datum und liefert die
   gespeicherten Pläne für bis zu 366 Tage inklusive beider Grenzen.
 - `compare_daily_plan` berechnet IST minus SOLL für Satzanzahl, Fahrtdaten
-  und Makros. Ein positiver Wert bei der Pulsdrift bedeutet eine Überschreitung
+  und Makros. Bei Supplements stellt es geplante und erfasste Einnahme gegenüber.
+  Ein positiver Wert bei der Pulsdrift bedeutet eine Überschreitung
   des Grenzwerts in Prozentpunkten. Fehlende Messwerte bleiben `null`.
 
 Beispiel für den Chat
@@ -228,3 +255,49 @@ Beispiel für den Chat
 Das Speichern eines Tagesplans löst weder einen Kalender-Upload noch eine
 Änderung der Ist-Daten oder der FTP aus. Nutze dafür getrennt
 `workout_schedule`, `log_write` oder `athlete_set_ftp`.
+
+## Masterplan
+
+MetricCore übernimmt beim ersten Zugriff die ausgewählte Planvariante aus
+`plans/` als Version 1 in SQLite. Versionen gehören zum Google-Konto und
+zur Planvariante. Dashboard und Coach verwenden die neueste gespeicherte
+Version dieser Variante.
+
+- `get_masterplan` liest den Plan. Mit `section` lässt sich etwa nur
+  `strategy`, `goals` oder `training.macrocycle` abrufen. Mit `version`
+  lässt sich eine frühere Fassung lesen.
+- `save_masterplan` erwartet `plan_id`, `expected_version` und `markdown`.
+  Der Server vergibt die nächste Versionsnummer. Falls `version` mitgegeben
+  wird, muss sie dieser Nummer entsprechen. Bei einem Konflikt den aktuellen
+  Plan laden und die Änderungen darauf anwenden.
+- `get_masterplan_history` listet Versionen der ausgewählten Variante von
+  neu nach alt. `limit` und `offset` blättern durch die Liste.
+
+Für messbare Ziele und Periodisierung den betreffenden JSON-Abschnitt laden,
+bearbeiten und mit seinem Marker zurückgeben. Jeder mitgesendete Abschnitt
+ersetzt das jeweilige Feld vollständig. Ausgelassene Abschnitte bleiben
+erhalten. Freier Markdown-Text aktualisiert die Strategie. Ein Beispiel für
+einen einzelnen Trainingsphasen-Abschnitt
+
+````markdown
+```json metriccore:training.macrocycle
+[
+  {
+    "phase_id": "winter",
+    "name": "Winteraufbau",
+    "start_date": "2027-01-01",
+    "end_date": "2027-02-28",
+    "ftp_target_W": 260
+  }
+]
+```
+````
+
+Das Dashboard nutzt bei FTP-Zielen zuerst die aktive Phase und dann ein
+allgemeines Ziel aus `goals.performance.bike.ftp_target_W`. Ein allgemeines
+Gewichtsziel kann in `goals.long_term_weight_goal_kg` stehen. Außerhalb der
+Phasendaten meldet das Dashboard keine aktive Phase.
+
+In MetricCore lässt sich ein über MCP gespeicherter Tagesplan unter **Admin
+und Prep** für das gewählte Datum ins JSON-Feld laden. **Plan laden &
+Formular füllen** übernimmt ihn wie beim manuellen Import in das Formular.

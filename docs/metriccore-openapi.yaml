@@ -844,6 +844,100 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /api/coach/masterplan:
+    get:
+      operationId: getMasterplan
+      summary: Read the selected strategic plan as Markdown
+      parameters:
+        - name: section
+          in: query
+          schema: { type: string }
+        - name: version
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Current or historical revision
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/MasterplanRevision'
+                  - type: object
+                    required: [markdown, label, sections]
+                    properties:
+                      markdown: { type: string }
+                      label: { type: string }
+                      sections: { type: array, items: { type: string } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: saveMasterplan
+      summary: Publish a new revision for the selected plan
+      description: Each fenced JSON section replaces its structured field. Omitted fields are preserved. Free Markdown updates the strategy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_id, expected_version, markdown]
+              properties:
+                plan_id: { type: string }
+                expected_version: { type: integer, minimum: 1, maximum: 2147483646 }
+                version: { type: integer, minimum: 2, maximum: 2147483647 }
+                markdown: { type: string, minLength: 1, maxLength: 262144 }
+      responses:
+        '200':
+          description: Published revision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MasterplanRevision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The selected plan or its version changed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/coach/masterplan/history:
+    get:
+      operationId: listMasterplanHistory
+      summary: List revisions of the selected plan newest first
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 30 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 999999999, default: 0 }
+      responses:
+        '200':
+          description: Revision metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plan_id, version, items]
+                properties:
+                  plan_id: { type: string }
+                  version: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [version, created_at]
+                      properties:
+                        version: { type: integer }
+                        created_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /api/coach/plans:
     get:
       tags:
@@ -2020,6 +2114,14 @@ components:
         - nutrition
         - supps
         - plan_notes
+    MasterplanRevision:
+      type: object
+      required: [plan_id, version, created_at]
+      properties:
+        plan_id: { type: string }
+        version: { type: integer, minimum: 1 }
+        created_at: { type: string, format: date-time }
+
     Dashboard:
       type: object
       required:
@@ -2038,6 +2140,9 @@ components:
         - performance_goals
         - override
       properties:
+        plan_id: { type: [string, 'null'] }
+        masterplan_version: { type: [integer, 'null'] }
+        strategy: { type: string }
         date:
           type: string
           format: date
