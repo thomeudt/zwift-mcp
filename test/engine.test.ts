@@ -18,6 +18,11 @@ it('enforces bounds and rejects heart rate', () => {
   expect(() => scale(sample, 3)).toThrow();
   expect(() => workout.parse({ name: 'x', steps: Array(7).fill(steady) })).toThrow();
 });
+it('validates XML strings including supplementary characters on the server', () => {
+  expect(workout.safeParse({ ...sample, name: 'Ride 🚲' }).success).toBe(true);
+  for (const name of ['bad\u0001', 'bad\ud800'])
+    expect(workout.safeParse({ ...sample, name }).success).toBe(false);
+});
 it('matches constant power and scales 182 watts', () => {
   const m = metrics(sample);
   expect(m.IF).toBeCloseTo(0.7);

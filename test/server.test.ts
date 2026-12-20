@@ -128,16 +128,42 @@ it.each(['DCR', 'CIMD'])(
       };
       expect((await exchange()).status).toBe(400);
       const headers = { authorization: 'Bearer ' + tokens.access_token };
+      const probe = await fetch(base + '/mcp', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2026-07-28',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }),
+      });
+      expect(probe.status).toBe(400);
+      expect(await probe.json()).toMatchObject({ error: { code: -32000 } });
       await client.connect(
         new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers } }),
       );
       const tools = (await client.listTools()).tools;
       expect(tools).toHaveLength(19);
+      expect(JSON.stringify(tools)).not.toContain('\\u{');
+
       expect(handshake.mock.calls).toEqual(
         expect.arrayContaining([
           [{ stage: 'token', status: 200 }, 'Connector handshake'],
           [{ stage: 'initialize', status: 200, hasAuthorization: true }, 'Connector handshake'],
-          [{ stage: 'tools/list', status: 200, hasAuthorization: true }, 'Connector handshake'],
+          [
+            {
+              stage: 'server/discover',
+              status: 400,
+              hasAuthorization: true,
+              unsupportedVersion: true,
+            },
+            'Connector handshake',
+          ],
+          [
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 19 },
+            'Connector handshake',
+          ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],
         ]),
       );

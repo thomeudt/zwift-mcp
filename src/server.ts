@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { pino } from 'pino';
 import type { Config } from './config.js';
 import { Google } from './auth/google.js';
@@ -7,6 +8,18 @@ import { oauth } from './auth/oauth.js';
 import { Store } from './store/db.js';
 import { context } from './mcp/context.js';
 import { register } from './mcp/register.js';
+
+// HTTP 200 can carry a JSON-RPC error. Retain only the outcome for this request.
+class HandshakeTransport extends StreamableHTTPServerTransport {
+  outcome: { rpcError: number } | { toolCount: number } | undefined;
+  override async send(...args: Parameters<StreamableHTTPServerTransport['send']>) {
+    const [message] = args;
+    if ('error' in message) this.outcome = { rpcError: message.error.code };
+    else if ('result' in message && Array.isArray(message.result.tools))
+      this.outcome = { toolCount: message.result.tools.length };
+    await super.send(...args);
+  }
+}
 
 export function createApp(c: Config, store = new Store(c), google = new Google(c, store)) {
   const app = express();
@@ -60,13 +73,27 @@ export function createApp(c: Config, store = new Store(c), google = new Google(c
         const status = res.statusCode;
         const method: unknown = req.body?.method;
         const stage =
+          method === 'server/discover' ||
           method === 'initialize' ||
           method === 'notifications/initialized' ||
           method === 'tools/list'
             ? method
             : 'mcp';
-        if (stage !== 'mcp' || status >= 400)
-          logger.info({ stage, status, hasAuthorization }, 'Connector handshake');
+        if (stage !== 'mcp' || status >= 400) {
+          const version = req.get('MCP-Protocol-Version');
+          const unsupportedVersion =
+            version !== undefined && !SUPPORTED_PROTOCOL_VERSIONS.includes(version);
+          logger.info(
+            {
+              stage,
+              status,
+              hasAuthorization,
+              ...(unsupportedVersion && { unsupportedVersion: true }),
+              ...(stage !== 'mcp' && res.locals.handshake?.outcome),
+            },
+            'Connector handshake',
+          );
+        }
       });
       const origin = req.get('Origin');
       if (
@@ -81,10 +108,11 @@ export function createApp(c: Config, store = new Store(c), google = new Google(c
   );
   app.post('/mcp', express.json({ limit: '1mb' }), async (req, res) => {
     const server = register(context(c, store, google, req.user!.sub));
-    const transport = new StreamableHTTPServerTransport({
+    const transport = new HandshakeTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
+    res.locals.handshake = transport;
     res.once('close', () => {
       void server.close().catch(() => logger.warn('Transport shutdown failed'));
     });

@@ -1,9 +1,11 @@
 import { z } from 'zod';
 
+// Keep JS-specific Unicode escapes out of the JSON Schema sent to MCP clients.
+const xmlText = /^[\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]*$/u;
 const label = z
   .string()
-  .regex(/^[\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]*$/u)
-  .max(2048);
+  .max(2048)
+  .refine((value) => xmlText.test(value), 'Invalid XML character');
 const text = label.optional();
 const sec = z.int().min(1).max(21600);
 const power = z.number().min(0.3).max(2);
