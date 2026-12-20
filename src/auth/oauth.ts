@@ -1,0 +1,274 @@
+import { timingSafeEqual } from 'node:crypto';
+import type { Express, RequestHandler } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import { SignJWT, jwtVerify } from 'jose';
+import { z } from 'zod';
+import { redirects, type Config } from '../config.js';
+import { hash, random, type Store } from '../store/db.js';
+import { allowed, cimd } from './cimd.js';
+import type { Google, Identity } from './google.js';
+
+declare module 'express-serve-static-core' {
+  interface Request {
+    user?: Identity;
+  }
+}
+const client = z.string().min(1).max(2048);
+const request = z.object({
+  client_id: client,
+  redirect_uri: z.url(),
+  response_type: z.literal('code'),
+  scope: z.literal('mcp').optional(),
+  resource: z.url(),
+  state: z.string().max(4096).optional(),
+  code_challenge_method: z.literal('S256'),
+  code_challenge: z.string().regex(/^[\w-]{43}$/),
+});
+type Grant = { user: Identity; client_id: string; family: string };
+type Authorization = z.infer<typeof request>;
+type Pending = { auth: Authorization; verifier: string; browser: string };
+const lifetime = 30 * 86400;
+export const pkce = (verifier: string, challenge: string) =>
+  /^[a-zA-Z0-9._~-]{43,128}$/.test(verifier) && hash(verifier) === challenge;
+
+export function oauth(app: Express, c: Config, store: Store, google: Google): RequestHandler {
+  const base = c.PUBLIC_BASE_URL,
+    resource = base + '/mcp';
+  const metadata = base + '/.well-known/oauth-protected-resource';
+  let secret = c.JWT_SIGNING_KEY;
+  if (!secret) {
+    let saved = store.get<string>('system', 'jwt');
+    if (!saved) {
+      saved = store.seal('jwt', random());
+      store.put('system', 'jwt', saved);
+    }
+    secret = store.open('jwt', saved);
+  }
+  const key = Buffer.from(secret, 'base64');
+  const staticClient = (id: string) => c.STATIC_CLIENTS.find((x) => x.client_id === id);
+  const limit = (max: number) =>
+    rateLimit({ windowMs: 60000, limit: max, standardHeaders: true, legacyHeaders: false });
+  app.get(
+    ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'],
+    (_req, res) =>
+      res.json({
+        resource,
+        authorization_servers: [base],
+        scopes_supported: ['mcp'],
+        bearer_methods_supported: ['header'],
+      }),
+  );
+  app.get(
+    ['oauth-authorization-server', 'openid-configuration'].flatMap((name) => [
+      '/.well-known/' + name,
+      '/.well-known/' + name + '/mcp',
+      '/mcp/.well-known/' + name,
+    ]),
+    (_req, res) =>
+      res.json({
+        issuer: base,
+        authorization_endpoint: base + '/authorize',
+        token_endpoint: base + '/token',
+        registration_endpoint: base + '/register',
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
+        client_id_metadata_document_supported: true,
+        authorization_response_iss_parameter_supported: true,
+        scopes_supported: ['mcp'],
+      }),
+  );
+  app.post('/register', limit(10), (req, res) => {
+    const parsed = z
+      .object({
+        redirect_uris: redirects,
+        token_endpoint_auth_method: z.literal('none').optional(),
+        grant_types: z.array(z.enum(['authorization_code', 'refresh_token'])).optional(),
+        response_types: z.array(z.literal('code')).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success || !parsed.data.redirect_uris.every((u) => allowed(u, c)))
+      return res.status(400).json({ error: 'invalid_client_metadata' });
+    const id = random();
+    store.put('clients', id, parsed.data.redirect_uris);
+    res.status(201).json({ ...parsed.data, client_id: id, token_endpoint_auth_method: 'none' });
+  });
+  app.get('/authorize', limit(30), async (req, res) => {
+    try {
+      const auth = request.parse(req.query);
+      const { client_id: id, redirect_uri: uri } = auth;
+      if (auth.resource !== resource || !allowed(uri, c)) throw Error();
+      const uris =
+        staticClient(id)?.redirect_uris ??
+        (id.startsWith('https://') ? await cimd(id, store) : store.get<string[]>('clients', id));
+      if (!uris?.includes(uri)) throw Error();
+      const state = random(),
+        verifier = random(),
+        browser = random();
+      store.put('pending', hash(state), { auth, verifier, browser: hash(browser) }, 600);
+      res.cookie('__Host-oauth-' + state, browser, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 600000,
+      });
+      res.redirect(
+        'https://accounts.google.com/o/oauth2/v2/auth?' +
+          new URLSearchParams({
+            response_type: 'code',
+            client_id: c.GOOGLE_CLIENT_ID,
+            redirect_uri: google.callback,
+            scope: 'openid email profile',
+            access_type: 'offline',
+            prompt: 'consent',
+            state,
+            code_challenge: hash(verifier),
+            code_challenge_method: 'S256',
+          }),
+      );
+    } catch {
+      res.status(400).json({ error: 'invalid_request' });
+    }
+  });
+  app.get('/oauth/google/callback', async (req, res) => {
+    try {
+      const { state, code } = z
+        .object({ state: z.string().regex(/^[\w-]{43}$/), code: z.string().min(1) })
+        .parse(req.query);
+      const pending = store.get<Pending>('pending', hash(state), true);
+      const name = '__Host-oauth-' + state;
+      const cookie = req.headers.cookie
+        ?.split(/;\s*/)
+        .find((x) => x.startsWith(name + '='))
+        ?.slice(name.length + 1);
+      if (!pending || !cookie || hash(cookie) !== pending.browser) throw Error();
+      res.clearCookie(name, { secure: true, path: '/' });
+      const { auth, verifier } = pending;
+      const user = await google.exchange({
+        grant_type: 'authorization_code',
+        code,
+        code_verifier: verifier,
+        redirect_uri: google.callback,
+      });
+      const ticket = random();
+      store.put('codes', hash(ticket), { auth, user }, 60);
+      const redirect = new URL(auth.redirect_uri);
+      redirect.searchParams.set('code', ticket);
+      redirect.searchParams.set('iss', base);
+      if (auth.state !== undefined) redirect.searchParams.set('state', auth.state);
+      res.redirect(redirect.href);
+    } catch {
+      res.status(403).json({ error: 'access_denied' });
+    }
+  });
+  const rotate = store.db.transaction(
+    (id: string, input: Record<string, string>): Grant | undefined => {
+      let grant: Grant;
+      if (input.grant_type === 'authorization_code') {
+        const entry = store.get<{ auth: Authorization; user: Identity }>(
+          'codes',
+          hash(input.code ?? ''),
+          true,
+        );
+        if (
+          !entry ||
+          entry.auth.client_id !== id ||
+          entry.auth.redirect_uri !== input.redirect_uri ||
+          entry.auth.resource !== resource ||
+          !pkce(input.code_verifier ?? '', entry.auth.code_challenge)
+        )
+          return;
+        grant = { user: entry.user, client_id: id, family: random() };
+      } else if (input.grant_type === 'refresh_token') {
+        const token = hash(input.refresh_token ?? '');
+        const old = store.get<Grant>('refresh', token);
+        if (!old || old.client_id !== id) return;
+        if (store.get('active', old.family) !== token) {
+          store.get('active', old.family, true);
+          return;
+        }
+        grant = old;
+      } else return;
+      if (!c.ALLOWED_EMAILS.includes(grant.user.email)) return;
+      return grant;
+    },
+  );
+  app.post('/token', limit(60), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const parsed = z.record(z.string(), z.string()).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'invalid_request' });
+    const input = parsed.data,
+      id = input.client_id;
+    if (!id) return res.status(400).json({ error: 'invalid_client' });
+    const fixed = staticClient(id);
+    if (
+      fixed
+        ? !timingSafeEqual(
+            Buffer.from(hash(fixed.client_secret)),
+            Buffer.from(hash(input.client_secret ?? '')),
+          )
+        : !!input.client_secret
+    )
+      return res.status(401).json({ error: 'invalid_client' });
+    if (input.resource !== undefined && input.resource !== resource)
+      return res.status(400).json({ error: 'invalid_target' });
+    if (input.scope !== undefined && input.scope !== 'mcp')
+      return res.status(400).json({ error: 'invalid_scope' });
+    const refresh = random();
+    const grant = store.db.transaction(() => {
+      const g = rotate(id, input);
+      if (g) {
+        store.put('refresh', hash(refresh), g, lifetime);
+        store.put('active', g.family, hash(refresh), lifetime);
+      }
+      return g;
+    })();
+    if (!grant) return res.status(400).json({ error: 'invalid_grant' });
+    const access = await new SignJWT({
+      ...grant.user,
+      scope: 'mcp',
+      client_id: id,
+      sid: grant.family,
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'at+jwt' })
+      .setIssuer(base)
+      .setAudience(resource)
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .setJti(random())
+      .sign(key);
+    res.json({
+      access_token: access,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: 'mcp',
+      refresh_token: refresh,
+    });
+  });
+  return async (req, res, next) => {
+    try {
+      const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+      if (!token) throw Error();
+      const { payload } = await jwtVerify(token, key, {
+        issuer: base,
+        audience: resource,
+        algorithms: ['HS256'],
+        typ: 'at+jwt',
+        requiredClaims: ['exp'],
+      });
+      const { sub, email, sid } = z
+        .object({ sub: z.string(), email: z.email(), scope: z.literal('mcp'), sid: z.string() })
+        .parse(payload);
+      if (!c.ALLOWED_EMAILS.includes(email) || !store.get('active', sid)) throw Error();
+      req.user = { sub, email };
+    } catch {
+      return res
+        .set('WWW-Authenticate', 'Bearer resource_metadata="' + metadata + '"')
+        .status(401)
+        .json({ error: 'invalid_token' });
+    }
+    next();
+  };
+}
