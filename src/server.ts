@@ -42,12 +42,32 @@ export function createApp(c: Config, store = new Store(c), google = new Google(c
     });
     next();
   });
+  // Only log fixed protocol stages, never request URLs, headers, payloads or tool names.
+  app.post('/token', (_req, res, next) => {
+    res.once('finish', () =>
+      logger.info({ stage: 'token', status: res.statusCode }, 'Connector handshake'),
+    );
+    next();
+  });
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
   app.use(['/token', '/register'], express.json({ limit: '32kb' }));
   const bearer = oauth(app, c, store, google, logger);
   app.use(
     '/mcp',
     (req, res, next) => {
+      const hasAuthorization = Boolean(req.get('Authorization'));
+      res.once('finish', () => {
+        const status = res.statusCode;
+        const method: unknown = req.body?.method;
+        const stage =
+          method === 'initialize' ||
+          method === 'notifications/initialized' ||
+          method === 'tools/list'
+            ? method
+            : 'mcp';
+        if (stage !== 'mcp' || status >= 400)
+          logger.info({ stage, status, hasAuthorization }, 'Connector handshake');
+      });
       const origin = req.get('Origin');
       if (
         origin !== undefined &&
