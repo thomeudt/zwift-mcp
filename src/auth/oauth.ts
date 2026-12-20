@@ -1,4 +1,9 @@
-import { timingSafeEqual } from 'node:crypto';
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  timingSafeEqual,
+} from 'node:crypto';
 import type { Express, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { SignJWT, jwtVerify } from 'jose';
@@ -35,16 +40,7 @@ export function oauth(app: Express, c: Config, store: Store, google: Google): Re
   const base = c.PUBLIC_BASE_URL,
     resource = base + '/mcp';
   const metadata = base + '/.well-known/oauth-protected-resource';
-  let secret = c.JWT_SIGNING_KEY;
-  if (!secret) {
-    let saved = store.get<string>('system', 'jwt');
-    if (!saved) {
-      saved = store.seal('jwt', random());
-      store.put('system', 'jwt', saved);
-    }
-    secret = store.open('jwt', saved);
-  }
-  const key = Buffer.from(secret, 'base64');
+  const { signing, verification, alg } = signingKeys(c, store);
   const staticClient = (id: string) => c.STATIC_CLIENTS.find((x) => x.client_id === id);
   const limit = (max: number) =>
     rateLimit({ windowMs: 60000, limit: max, standardHeaders: true, legacyHeaders: false });
@@ -232,13 +228,13 @@ export function oauth(app: Express, c: Config, store: Store, google: Google): Re
       client_id: id,
       sid: grant.family,
     })
-      .setProtectedHeader({ alg: 'HS256', typ: 'at+jwt' })
+      .setProtectedHeader({ alg, typ: 'at+jwt' })
       .setIssuer(base)
       .setAudience(resource)
       .setIssuedAt()
       .setExpirationTime('1h')
       .setJti(random())
-      .sign(key);
+      .sign(signing);
     res.json({
       access_token: access,
       token_type: 'Bearer',
@@ -251,10 +247,10 @@ export function oauth(app: Express, c: Config, store: Store, google: Google): Re
     try {
       const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       if (!token) throw Error();
-      const { payload } = await jwtVerify(token, key, {
+      const { payload } = await jwtVerify(token, verification, {
         issuer: base,
         audience: resource,
-        algorithms: ['HS256'],
+        algorithms: [alg],
         typ: 'at+jwt',
         requiredClaims: ['exp'],
       });
@@ -271,4 +267,22 @@ export function oauth(app: Express, c: Config, store: Store, google: Google): Re
     }
     next();
   };
+}
+
+function signingKeys(c: Config, store: Store) {
+  if (c.JWT_SIGNING_KEY) {
+    const key = Buffer.from(c.JWT_SIGNING_KEY, 'base64');
+    return { signing: key, verification: key, alg: 'HS256' };
+  }
+  let saved = store.get<string>('system', 'signing-key');
+  if (!saved) {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    saved = store.seal(
+      'signing-key',
+      privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+    );
+    store.put('system', 'signing-key', saved);
+  }
+  const signing = createPrivateKey(store.open('signing-key', saved));
+  return { signing, verification: createPublicKey(signing), alg: 'ES256' };
 }
