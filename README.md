@@ -48,6 +48,52 @@ erlaubte Warnungen, Prettier, Typecheck und Vitest aus. Für den Integrationstes
 muss ein temporärer Loopback-Port verfügbar sein. `npm run lint:fix` und
 `npm run format` korrigieren automatisch behebbare Probleme.
 
+## Proxmox mit Docker Compose
+
+Verwende eine Linux-VM mit Docker und Compose. Als Startgröße für einen Nutzer
+sind 2 vCPU, 2 GiB RAM und 16 GiB Speicher vorgesehen. Der Build läuft auf der
+VM, damit das native SQLite-Modul zur Architektur des Gasts passt.
+
+Übertrage das Projekt ohne lokale Geheimnisse aus dem Projektordner auf die VM.
+Ersetze das SSH-Ziel durch das Konto mit Docker-Zugriff.
+
+```sh
+TARGET=benutzer@vm
+ssh "$TARGET" 'mkdir -p ~/zwift-mcp'
+tar -cf - .dockerignore .npmrc .env.example Dockerfile compose.yaml package.json package-lock.json tsconfig*.json src |
+  ssh "$TARGET" 'tar -xf - -C ~/zwift-mcp'
+```
+
+Lege auf der VM in `~/zwift-mcp` die oben beschriebene `.env` an.
+Der folgende Befehl erzeugt die Datei nur beim ersten Aufruf.
+
+```sh
+cd ~/zwift-mcp
+umask 077
+test -e .env || cp .env.example .env
+```
+
+Der Standard `BIND_ADDRESS=127.0.0.1` passt zu einem HTTPS-Proxy oder Tunnel,
+der direkt auf der VM läuft. Bei einem separaten Proxy setze in `.env`
+`BIND_ADDRESS` auf die feste LAN-IP der VM. Erlaube in der Proxmox-Firewall
+den Zugriff auf `HOST_PORT` (Standard 8080) nur von der Proxy-IP. Veröffentliche
+den HTTP-Port nicht im Internet. Compose setzt intern Port 8080 und speichert
+SQLite in einem benannten Volume unter `/app/data`.
+
+Starte nach dem Ausfüllen der Konfiguration den Dienst. Dieselben Befehle
+aktualisieren ihn nach einer erneuten Übertragung des Projekts.
+
+```sh
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+docker compose logs --tail 30
+```
+
+Der Healthcheck prüft die OAuth-Challenge von `/mcp`. Für Backups sichere
+das Volume und die Schlüssel getrennt. `docker compose down` behält das Volume.
+Die Option `--volumes` würde auch die gespeicherten Daten löschen.
+
 ## Docker und HTTPS
 
 ```sh
