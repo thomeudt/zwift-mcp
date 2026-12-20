@@ -1,0 +1,2110 @@
+openapi: 3.1.0
+info:
+  title: MetricCore API
+  version: 1.0.0
+  description: 'Training, Ernährung und Check-ins. JSON-Anfragen sind auf 50 MB begrenzt.'
+servers:
+  - url: 'http://localhost:8000'
+    description: Lokaler Express-Server
+security:
+  - googleIdToken: []
+paths:
+
+  /api/me:
+    get:
+      tags:
+        - Zugang
+      operationId: getMe
+      summary: Zugriff prüfen und Google-Profil abrufen
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - user
+                properties:
+                  user:
+                    type: object
+                    required:
+                      - userId
+                      - payload
+                    properties:
+                      userId:
+                        type: string
+                      payload:
+                        type: object
+                        required:
+                          - sub
+                          - email
+                        properties:
+                          sub:
+                            type: string
+                          email:
+                            type: string
+                            format: email
+                          name:
+                            type: string
+                          picture:
+                            type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/actuals:
+    get:
+      tags:
+        - Training
+      operationId: listActuals
+      summary: Trainingstage nach Datum absteigend abrufen
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 30
+            maximum: 100
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActualPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+        - Training
+      operationId: createActual
+      summary: Trainingstag speichern
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DailyActuals'
+      responses:
+        '201':
+          description: Eintrag angelegt
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - id
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  '/api/actuals/{id}':
+    put:
+      tags:
+        - Training
+      operationId: updateActual
+      summary: Trainingstag vollständig ersetzen
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DailyActuals'
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - changes
+                properties:
+                  message:
+                    type: string
+                  changes:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+        - Training
+      operationId: deleteActual
+      summary: Trainingstag löschen
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - id
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/actuals/import:
+    post:
+      tags:
+        - Training
+      operationId: importActuals
+      summary: Trainingstage aus einem Backup importieren
+      description: >-
+        merge aktualisiert oder ergänzt Einträge je Nutzer und Datum. replace löscht zuerst alle
+        Trainingstage des angemeldeten Nutzers. Der Import übernimmt user_id oder userId aus dem Eintrag
+        oder aus data. Einträge ohne Datum werden übersprungen. Mindestens ein gültiger Eintrag ist
+        erforderlich.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - items
+              properties:
+                mode:
+                  type: string
+                  enum:
+                    - merge
+                    - replace
+                  default: merge
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ImportItem'
+                  minItems: 1
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - inserted
+                  - updated
+                properties:
+                  message:
+                    type: string
+                  inserted:
+                    type: integer
+                  updated:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/weight/series:
+    get:
+      tags:
+        - Training
+      operationId: getWeightSeries
+      summary: Positive Morgengewichte chronologisch abrufen
+      parameters:
+        - name: end
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: days
+          in: query
+          required: false
+          schema:
+            oneOf:
+              - type: integer
+              - type: string
+                enum:
+                  - all
+            default: 30
+            description: >-
+              Anzahl Tage einschließlich end, begrenzt auf 7 bis 180. Mit 0 oder all wird der gesamte
+              Verlauf abgerufen.
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WeightSeries'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/nutrition/summary:
+    get:
+      tags:
+        - Ernährung
+      operationId: getNutritionSummary
+      summary: Tageswerte und Sieben-Tage-Mittel abrufen
+      description: >-
+        Das Mittel berücksichtigt nur Einträge mit positiver Makrosumme. P, C und F stehen für Protein,
+        Kohlenhydrate und Fett in Gramm.
+      parameters:
+        - $ref: '#/components/parameters/Date'
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NutritionSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/nutrition/estimate:
+    post:
+      tags:
+        - Ernährung
+      operationId: estimateNutrition
+      summary: Nährwerte aus Mahlzeiten schätzen lassen
+      description: >-
+        Mindestens eine nicht leere Beschreibung ist erforderlich. Felder in nutrition haben Vorrang vor
+        gleichnamigen Feldern auf oberster Ebene.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                breakfast_desc:
+                  type: string
+                lunch_desc:
+                  type: string
+                dinner_desc:
+                  type: string
+                snacks_desc:
+                  type: string
+                nutrition:
+                  $ref: '#/components/schemas/Meals'
+              example:
+                nutrition:
+                  breakfast_desc: 200 g Naturjoghurt und eine Banane
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - estimate
+                properties:
+                  estimate:
+                    $ref: '#/components/schemas/NutritionEstimate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/measurements:
+    get:
+      tags:
+        - Messungen
+      operationId: getMeasurements
+      summary: Körpermaße abrufen
+      description: >-
+        Mit date enthält item die Messung oder null. Ohne date enthält items die Messungen absteigend
+        nach Datum.
+      parameters:
+        - name: date
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 30
+            maximum: 200
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required:
+                      - item
+                    properties:
+                      item:
+                        anyOf:
+                          - $ref: '#/components/schemas/Measurement'
+                          - type: 'null'
+                  - type: object
+                    required:
+                      - items
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Measurement'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+        - Messungen
+      operationId: saveMeasurement
+      summary: Messung für einen Tag anlegen oder ersetzen
+      description: Fehlende Werte und leere Zeichenketten werden als null gespeichert.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Measurement'
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/photos:
+    get:
+      tags:
+        - Fotos
+      operationId: listPhotos
+      summary: Fotometadaten eines Tages abrufen
+      parameters:
+        - $ref: '#/components/parameters/Date'
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Photo'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/photos/upload:
+    post:
+      tags:
+        - Fotos
+      operationId: uploadPhoto
+      summary: Anonymisiertes Foto speichern oder ersetzen
+      description: >-
+        Maximal 12 MiB. Das Gesicht muss vor dem Upload unkenntlich gemacht werden. Der Server prüft nur
+        das Kennzeichen redacted.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - date
+                - kind
+                - redacted
+                - photo
+              properties:
+                date:
+                  type: string
+                  format: date
+                kind:
+                  $ref: '#/components/schemas/PhotoKind'
+                redacted:
+                  type: string
+                  enum:
+                    - '1'
+                photo:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - path
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+                  path:
+                    type: string
+                    example: uploads/photos/google_123/2026-01-15/front.jpg
+                    description: Zum Abruf /api/ voranstellen.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          description: 'Datenbankfehler oder Uploadfehler, etwa bei Überschreiten des Größenlimits'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+            text/html:
+              schema:
+                type: string
+  '/api/uploads/photos/{userId}/{date}/{filename}':
+    get:
+      tags:
+        - Fotos
+      operationId: downloadPhoto
+      summary: Gespeichertes Foto ohne Anmeldung abrufen
+      security: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: date
+          in: path
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: filename
+          in: path
+          required: true
+          schema:
+            type: string
+            example: front.jpg
+      responses:
+        '200':
+          description: Bilddatei
+          content:
+            image/jpeg: {}
+            image/png: {}
+        '404':
+          description: Datei nicht gefunden
+
+  /api/checkin/status:
+    get:
+      tags:
+        - Check-in
+      operationId: getCheckinStatus
+      summary: Messung und verfügbare Fotoansichten prüfen
+      parameters:
+        - $ref: '#/components/parameters/Date'
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckinStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/checkin/review:
+    post:
+      tags:
+        - Check-in
+      operationId: reviewCheckin
+      summary: Messungen und anonymisierte Fotos auswerten lassen
+      description: >-
+        date ist in der Query oder im JSON-Body erforderlich. Die Query hat Vorrang. Mindestens eine
+        Messung oder ein anonymisiertes Foto muss vorliegen. Die Auswertung erfolgt über OpenAI.
+      parameters:
+        - name: date
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                date:
+                  type: string
+                  format: date
+                note:
+                  type: string
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckinReview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/coach/chat:
+    post:
+      tags:
+        - Coach
+      operationId: sendCoachMessage
+      summary: Nachricht an den Coach senden
+      description: Ohne targetDate gilt der aktuelle UTC-Tag.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - message
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                targetDate:
+                  type: string
+                  format: date
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - reply
+                properties:
+                  reply:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/coach/chat/history:
+    get:
+      tags:
+        - Coach
+      operationId: getChatHistory
+      summary: Letzte Nachrichten chronologisch abrufen
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 20
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - messages
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ChatMessage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/coach/day-plan:
+    post:
+      tags:
+        - Coach
+      operationId: createDayPlan
+      summary: Tagesplan erstellen lassen
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - targetDate
+              properties:
+                targetDate:
+                  type: string
+                  format: date
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - plan
+                properties:
+                  plan:
+                    $ref: '#/components/schemas/DayPlan'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '502':
+          $ref: '#/components/responses/InvalidPlan'
+
+  /api/coach/dashboard:
+    get:
+      tags:
+        - Coach
+      operationId: getDashboard
+      summary: 'Trainingsphase, Ziele und letzte Messwerte abrufen'
+      description: Ohne gültiges Datum gilt der aktuelle UTC-Tag.
+      parameters:
+        - name: date
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/coach/plans:
+    get:
+      tags:
+        - Coach
+      operationId: listPlans
+      summary: Verfügbare Trainingspläne auflisten
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - plans
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - id
+                        - label
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        description:
+                          type:
+                            - string
+                            - 'null'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/coach/plans/reload:
+    post:
+      tags:
+        - Coach
+      operationId: reloadPlans
+      summary: Trainingspläne auf dem Server neu laden
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - available
+                properties:
+                  message:
+                    type: string
+                  available:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/coach/plan/selection:
+    get:
+      tags:
+        - Coach
+      operationId: getPlanSelection
+      summary: Aktuelle Planauswahl abrufen
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - plan_id
+                properties:
+                  plan_id:
+                    type:
+                      - string
+                      - 'null'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+        - Coach
+      operationId: selectPlan
+      summary: Trainingsplan auswählen
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - plan_id
+              properties:
+                plan_id:
+                  type: string
+                  minLength: 1
+      responses:
+        '200':
+          description: Erfolgreich
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - plan_id
+                properties:
+                  message:
+                    type: string
+                  plan_id:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+components:
+  securitySchemes:
+    googleIdToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Google-ID-Token für die konfigurierte Client-ID. Die E-Mail-Adresse muss zugelassen sein.
+  parameters:
+    Date:
+      name: date
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+  responses:
+    BadRequest:
+      description: Fehlende oder ungültige Eingaben
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: 'Google-ID-Token fehlt, ist ungültig oder die E-Mail-Adresse ist nicht zugelassen'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Eintrag nicht gefunden
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServerError:
+      description: Fehler im Backend oder beim externen Dienst
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InvalidPlan:
+      description: Ungültige Modellantwort oder falsche Planversion. raw enthält die Originalantwort.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+        details:
+          type: string
+        raw:
+          type: string
+    Meals:
+      type: object
+      properties:
+        breakfast_desc:
+          type: string
+        lunch_desc:
+          type: string
+        dinner_desc:
+          type: string
+        snacks_desc:
+          type: string
+    NutritionEstimate:
+      type: object
+      required:
+        - totals_P_g
+        - totals_C_g
+        - totals_F_g
+        - totals_kcal
+        - estimate_confidence_0_1
+        - estimate_notes
+        - estimate_source
+        - estimate_at
+      properties:
+        totals_P_g:
+          type: number
+          minimum: 0
+          maximum: 400
+        totals_C_g:
+          type: number
+          minimum: 0
+          maximum: 800
+        totals_F_g:
+          type: number
+          minimum: 0
+          maximum: 300
+        totals_kcal:
+          type: integer
+        estimate_confidence_0_1:
+          type: number
+          minimum: 0
+          maximum: 1
+        estimate_notes:
+          type: string
+          maxLength: 240
+        estimate_source:
+          type: string
+          enum:
+            - llm
+        estimate_at:
+          type: string
+          format: date-time
+    DailyActuals:
+      description: Der Server speichert das gesamte Tagesobjekt einschließlich zusätzlicher Felder.
+      type: object
+      required:
+        - date
+      properties:
+        date:
+          type: string
+          format: date
+        version:
+          type: string
+          example: DAILY_ACTUALS v1
+        stress:
+          type: string
+        sleep_h:
+          type: number
+        morning_weight_kg:
+          type: number
+        gym:
+          type: object
+          properties:
+            done:
+              type: boolean
+            session_type:
+              type: string
+            sets:
+              type: array
+              items:
+                type: object
+                properties:
+                  exercise:
+                    type: string
+                  planned_reps:
+                    type: string
+                  planned_load:
+                    type: string
+                  reps:
+                    type: number
+                  load:
+                    type: number
+                  RIR:
+                    type: string
+                  tempo:
+                    type: string
+            volume_kg:
+              type:
+                - number
+                - 'null'
+              readOnly: true
+              description: Beim Abruf aus Wiederholungen und Last berechnet.
+            feels:
+              type: object
+            pump_notes:
+              type: string
+        ride:
+          type: object
+          properties:
+            done:
+              type: boolean
+            duration_min:
+              type: number
+            NP_W:
+              type: number
+            avg_HR:
+              type: number
+            HF_drift_pct:
+              type: number
+            RPE:
+              type: number
+            carbs_g_per_h:
+              type: number
+            notes:
+              type: string
+        nutrition:
+          type: object
+          properties:
+            breakfast_desc:
+              type: string
+            lunch_desc:
+              type: string
+            dinner_desc:
+              type: string
+            snacks_desc:
+              type: string
+            totals_P_g:
+              type: number
+              minimum: 0
+              maximum: 400
+            totals_C_g:
+              type: number
+              minimum: 0
+              maximum: 800
+            totals_F_g:
+              type: number
+              minimum: 0
+              maximum: 300
+            totals_kcal:
+              type: integer
+            estimate_confidence_0_1:
+              type: number
+              minimum: 0
+              maximum: 1
+            estimate_notes:
+              type: string
+              maxLength: 240
+            estimate_source:
+              type: string
+              enum:
+                - llm
+            estimate_at:
+              type: string
+              format: date-time
+            pre_desc:
+              type: string
+            hydration_total_l:
+              type: number
+        supps:
+          type: object
+        body:
+          type: object
+        notes:
+          type: string
+    ActualRow:
+      type: object
+      required:
+        - id
+        - user_id
+        - date
+        - data
+      properties:
+        id:
+          type: integer
+        user_id:
+          type: string
+        date:
+          type: string
+          format: date
+        data:
+          $ref: '#/components/schemas/DailyActuals'
+    ActualPage:
+      type: object
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActualRow'
+        pagination:
+          type: object
+          required:
+            - limit
+            - offset
+            - total
+            - hasMore
+            - nextOffset
+          properties:
+            limit:
+              type: integer
+            offset:
+              type: integer
+            total:
+              type: integer
+            hasMore:
+              type: boolean
+            nextOffset:
+              type:
+                - integer
+                - 'null'
+    ImportItem:
+      anyOf:
+        - $ref: '#/components/schemas/DailyActuals'
+        - type: object
+          required:
+            - data
+          properties:
+            data:
+              $ref: '#/components/schemas/DailyActuals'
+      properties:
+        user_id:
+          type: string
+        userId:
+          type: string
+    WeightSeries:
+      type: object
+      required:
+        - range
+        - count
+        - points
+      properties:
+        range:
+          type: object
+          required:
+            - start
+            - end
+            - days
+          properties:
+            start:
+              type:
+                - string
+                - 'null'
+              format: date
+            end:
+              type: string
+              format: date
+            days:
+              oneOf:
+                - type: integer
+                - type: string
+                  enum:
+                    - all
+        count:
+          type: integer
+        points:
+          type: array
+          items:
+            type: object
+            required:
+              - date
+              - weight_kg
+            properties:
+              date:
+                type: string
+                format: date
+              weight_kg:
+                type: number
+    Macros:
+      type: object
+      required:
+        - P
+        - C
+        - F
+        - kcal
+      properties:
+        P:
+          type: number
+        C:
+          type: number
+        F:
+          type: number
+        kcal:
+          type: number
+    MacroStatus:
+      type: object
+      required:
+        - protein
+        - carbs
+        - fat
+      properties:
+        protein:
+          type: string
+          enum:
+            - green
+            - yellow
+            - red
+        carbs:
+          type: string
+          enum:
+            - green
+            - yellow
+            - red
+        fat:
+          type: string
+          enum:
+            - green
+            - yellow
+            - red
+    NutritionSummary:
+      type: object
+      required:
+        - date
+        - targets
+        - today
+        - week_avg
+        - status
+      properties:
+        date:
+          type: string
+          format: date
+        targets:
+          type: object
+          required:
+            - protein_g
+            - carbs_g
+            - fat_g
+            - kcal
+          properties:
+            protein_g:
+              type: number
+            carbs_g:
+              type: number
+            fat_g:
+              type: number
+            kcal:
+              type: number
+        today:
+          $ref: '#/components/schemas/Macros'
+        week_avg:
+          type: object
+          required:
+            - P
+            - C
+            - F
+            - kcal
+            - days_count
+            - range
+          properties:
+            P:
+              type: number
+            C:
+              type: number
+            F:
+              type: number
+            kcal:
+              type: number
+            days_count:
+              type: integer
+            range:
+              type: object
+              required:
+                - start
+                - end
+              properties:
+                start:
+                  type: string
+                  format: date
+                end:
+                  type: string
+                  format: date
+        status:
+          type: object
+          required:
+            - today
+            - week_avg
+          properties:
+            today:
+              $ref: '#/components/schemas/MacroStatus'
+            week_avg:
+              $ref: '#/components/schemas/MacroStatus'
+    Measurement:
+      type: object
+      required:
+        - date
+      properties:
+        date:
+          type: string
+          format: date
+        weight_kg:
+          type:
+            - number
+            - 'null'
+        waist_narrow_cm:
+          type:
+            - number
+            - 'null'
+        navel_cm:
+          type:
+            - number
+            - 'null'
+        shoulders_cm:
+          type:
+            - number
+            - 'null'
+        arm_l_unflexed_cm:
+          type:
+            - number
+            - 'null'
+        arm_r_unflexed_cm:
+          type:
+            - number
+            - 'null'
+        arm_l_flexed_cm:
+          type:
+            - number
+            - 'null'
+        arm_r_flexed_cm:
+          type:
+            - number
+            - 'null'
+        quad_l_15_cm:
+          type:
+            - number
+            - 'null'
+        quad_r_15_cm:
+          type:
+            - number
+            - 'null'
+        quad_l_50_cm:
+          type:
+            - number
+            - 'null'
+        quad_r_50_cm:
+          type:
+            - number
+            - 'null'
+        calf_l_cm:
+          type:
+            - number
+            - 'null'
+        calf_r_cm:
+          type:
+            - number
+            - 'null'
+        notes:
+          type:
+            - string
+            - 'null'
+        id:
+          type: integer
+          readOnly: true
+        user_id:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          readOnly: true
+        updated_at:
+          type: string
+          readOnly: true
+    PhotoKind:
+      type: string
+      enum:
+        - front
+        - side
+        - back
+        - lat
+    Photo:
+      type: object
+      required:
+        - id
+        - user_id
+        - date
+        - kind
+        - path
+        - mime
+        - width
+        - height
+        - redacted
+        - original_sha256
+        - created_at
+      properties:
+        id:
+          type: integer
+        user_id:
+          type: string
+        date:
+          type: string
+          format: date
+        kind:
+          $ref: '#/components/schemas/PhotoKind'
+        path:
+          type: string
+          example: uploads/photos/google_123/2026-01-15/front.jpg
+          description: Zum Abruf /api/ voranstellen.
+        mime:
+          type:
+            - string
+            - 'null'
+        width:
+          type:
+            - integer
+            - 'null'
+        height:
+          type:
+            - integer
+            - 'null'
+        redacted:
+          type: integer
+          enum:
+            - 0
+            - 1
+        original_sha256:
+          type:
+            - string
+            - 'null'
+        created_at:
+          type: string
+    CheckinStatus:
+      type: object
+      required:
+        - date
+        - last_measurement_date
+        - measurements
+        - photos
+      properties:
+        date:
+          type: string
+          format: date
+        last_measurement_date:
+          type:
+            - string
+            - 'null'
+          format: date
+        measurements:
+          type: object
+          required:
+            - exists
+            - summary
+          properties:
+            exists:
+              type: boolean
+            summary:
+              type:
+                - object
+                - 'null'
+              required:
+                - weight_kg
+                - waist_narrow_cm
+                - navel_cm
+              properties:
+                weight_kg:
+                  type:
+                    - number
+                    - 'null'
+                waist_narrow_cm:
+                  type:
+                    - number
+                    - 'null'
+                navel_cm:
+                  type:
+                    - number
+                    - 'null'
+        photos:
+          type: object
+          required:
+            - have
+            - count
+            - items
+          properties:
+            have:
+              type: object
+              required:
+                - front
+                - side
+                - back
+                - lat
+              properties:
+                front:
+                  type: boolean
+                side:
+                  type: boolean
+                back:
+                  type: boolean
+                lat:
+                  type: boolean
+            count:
+              type: integer
+            items:
+              type: array
+              items:
+                type: object
+                required:
+                  - kind
+                  - path
+                properties:
+                  kind:
+                    $ref: '#/components/schemas/PhotoKind'
+                  path:
+                    type: string
+                    example: uploads/photos/google_123/2026-01-15/front.jpg
+                    description: Zum Abruf /api/ voranstellen.
+    Review:
+      type: object
+      additionalProperties: false
+      properties:
+        summary:
+          type: string
+        confidence:
+          type: string
+          enum:
+            - low
+            - medium
+            - high
+        measurements_used:
+          type: object
+          additionalProperties: false
+          properties:
+            current:
+              type:
+                - object
+                - 'null'
+              additionalProperties: false
+              properties:
+                date:
+                  type: string
+                weight_kg:
+                  type:
+                    - number
+                    - 'null'
+                waist_narrow_cm:
+                  type:
+                    - number
+                    - 'null'
+                navel_cm:
+                  type:
+                    - number
+                    - 'null'
+              required:
+                - date
+                - weight_kg
+                - waist_narrow_cm
+                - navel_cm
+            previous:
+              type:
+                - object
+                - 'null'
+              additionalProperties: false
+              properties:
+                date:
+                  type: string
+                weight_kg:
+                  type:
+                    - number
+                    - 'null'
+                waist_narrow_cm:
+                  type:
+                    - number
+                    - 'null'
+                navel_cm:
+                  type:
+                    - number
+                    - 'null'
+              required:
+                - date
+                - weight_kg
+                - waist_narrow_cm
+                - navel_cm
+            deltas:
+              type:
+                - object
+                - 'null'
+              additionalProperties: false
+              properties:
+                weight_kg:
+                  type:
+                    - number
+                    - 'null'
+                waist_narrow_cm:
+                  type:
+                    - number
+                    - 'null'
+                navel_cm:
+                  type:
+                    - number
+                    - 'null'
+              required:
+                - weight_kg
+                - waist_narrow_cm
+                - navel_cm
+          required:
+            - current
+            - previous
+            - deltas
+        photo_observations:
+          type: array
+          items:
+            type: string
+          minItems: 0
+          maxItems: 10
+        physique_trends:
+          type: array
+          items:
+            type: string
+          minItems: 0
+          maxItems: 8
+        roadbike_performance_implications:
+          type: array
+          items:
+            type: string
+          minItems: 0
+          maxItems: 8
+        next_week_actions:
+          type: object
+          additionalProperties: false
+          properties:
+            training:
+              type: array
+              items:
+                type: string
+              minItems: 1
+              maxItems: 10
+            nutrition:
+              type: array
+              items:
+                type: string
+              minItems: 0
+              maxItems: 10
+            recovery:
+              type: array
+              items:
+                type: string
+              minItems: 0
+              maxItems: 8
+          required:
+            - training
+            - nutrition
+            - recovery
+        risks_or_flags:
+          type: array
+          items:
+            type: string
+          minItems: 0
+          maxItems: 8
+      required:
+        - summary
+        - confidence
+        - measurements_used
+        - photo_observations
+        - physique_trends
+        - roadbike_performance_implications
+        - next_week_actions
+        - risks_or_flags
+    CheckinReview:
+      type: object
+      required:
+        - ok
+        - date
+        - used
+        - review
+      properties:
+        ok:
+          type: boolean
+          const: true
+        date:
+          type: string
+          format: date
+        used:
+          type: object
+          required:
+            - model
+            - photos_count
+            - measurements_present
+            - previous_measurement_present
+          properties:
+            model:
+              type: string
+            photos_count:
+              type: integer
+            measurements_present:
+              type: boolean
+            previous_measurement_present:
+              type: boolean
+        review:
+          anyOf:
+            - $ref: '#/components/schemas/Review'
+            - type: object
+              required:
+                - raw_text
+              properties:
+                raw_text:
+                  type: string
+    ChatMessage:
+      type: object
+      required:
+        - id
+        - role
+        - content
+        - created_at
+      properties:
+        id:
+          type: integer
+        role:
+          type: string
+        content:
+          type: string
+        created_at:
+          type: string
+    DayPlan:
+      type: object
+      additionalProperties: false
+      properties:
+        version:
+          type: string
+          enum:
+            - DAY_PLAN v1
+        date:
+          type: string
+        status:
+          type: string
+          enum:
+            - planned
+            - updated
+        gym:
+          type: object
+          additionalProperties: false
+          properties:
+            planned:
+              type: boolean
+            start_time:
+              type: string
+            session_type:
+              type: string
+            targets:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  exercise:
+                    type: string
+                  sets:
+                    type: string
+                  load:
+                    type: string
+                  RIR:
+                    type: string
+                  tempo:
+                    type: string
+                required:
+                  - exercise
+                  - sets
+                  - load
+                  - RIR
+                  - tempo
+          required:
+            - planned
+            - start_time
+            - session_type
+            - targets
+        ride:
+          type: object
+          additionalProperties: false
+          properties:
+            planned:
+              type: boolean
+            window:
+              type: string
+            type:
+              type: string
+            targets:
+              type: object
+              additionalProperties: false
+              properties:
+                duration_min:
+                  type: number
+                NP_W:
+                  type: number
+                cadence_rpm:
+                  type: number
+                HR_drift_max_pct:
+                  type: number
+                RPE:
+                  type: number
+              required:
+                - duration_min
+                - NP_W
+                - cadence_rpm
+                - HR_drift_max_pct
+                - RPE
+          required:
+            - planned
+            - window
+            - type
+            - targets
+        nutrition:
+          type: object
+          additionalProperties: false
+          properties:
+            pre_gym:
+              type: object
+              additionalProperties: false
+              properties:
+                desc:
+                  type: string
+                examples:
+                  type: array
+                  items:
+                    type: string
+                  minItems: 1
+              required:
+                - desc
+                - examples
+            lunch_hint:
+              type: object
+              additionalProperties: false
+              properties:
+                canteen:
+                  type: string
+                tips:
+                  type: array
+                  items:
+                    type: string
+                  minItems: 1
+              required:
+                - canteen
+                - tips
+            day_targets:
+              type: object
+              additionalProperties: false
+              properties:
+                protein_g:
+                  type: number
+                carbs_g:
+                  type: number
+                fat_g:
+                  type: number
+                notes:
+                  type: string
+              required:
+                - protein_g
+                - carbs_g
+                - fat_g
+                - notes
+          required:
+            - pre_gym
+            - lunch_hint
+            - day_targets
+        supps:
+          type: object
+          additionalProperties: false
+          properties:
+            creatine_5g:
+              type: boolean
+            citrulline_malat:
+              type: boolean
+            caffeine:
+              type: boolean
+          required:
+            - creatine_5g
+            - citrulline_malat
+            - caffeine
+        plan_notes:
+          type: string
+      required:
+        - version
+        - date
+        - status
+        - gym
+        - ride
+        - nutrition
+        - supps
+        - plan_notes
+    Dashboard:
+      type: object
+      required:
+        - date
+        - snapshot
+        - macro_phase
+        - macro_phase_progress
+        - macrocycle
+        - milestones
+        - cycle_goal
+        - long_term_weight_goal_kg
+        - body_comp_goal
+        - training_day
+        - nutrition
+        - logging_rules
+        - performance_goals
+        - override
+      properties:
+        date:
+          type: string
+          format: date
+        snapshot:
+          type: object
+          required:
+            - latest_date
+            - latest_weight_kg
+            - latest_stress
+            - ftp_target
+          properties:
+            latest_date:
+              type:
+                - string
+                - 'null'
+              format: date
+            latest_weight_kg:
+              type:
+                - number
+                - 'null'
+            latest_stress:
+              type:
+                - string
+                - 'null'
+            ftp_target:
+              type:
+                - number
+                - 'null'
+        macro_phase:
+          type:
+            - object
+            - 'null'
+          required:
+            - name
+            - start_date
+            - end_date
+          properties:
+            name:
+              type: string
+            start_date:
+              type: string
+              format: date
+            end_date:
+              type: string
+              format: date
+        macro_phase_progress:
+          type:
+            - object
+            - 'null'
+          required:
+            - total_days
+            - elapsed_days
+            - remaining_days
+            - pct
+          properties:
+            total_days:
+              type: integer
+            elapsed_days:
+              type: integer
+            remaining_days:
+              type: integer
+            pct:
+              type:
+                - integer
+                - 'null'
+        macrocycle:
+          type: array
+          items:
+            type: object
+            required:
+              - name
+              - start_date
+              - end_date
+            properties:
+              name:
+                type: string
+              start_date:
+                type: string
+                format: date
+              end_date:
+                type: string
+                format: date
+        milestones:
+          type: array
+          items:
+            type: object
+            required:
+              - date
+            properties:
+              date:
+                type: string
+                format: date
+              label:
+                type:
+                  - string
+                  - 'null'
+              targets:
+                type:
+                  - object
+                  - 'null'
+        cycle_goal:
+          type:
+            - object
+            - 'null'
+          required:
+            - date
+          properties:
+            date:
+              type: string
+              format: date
+            label:
+              type:
+                - string
+                - 'null'
+            targets:
+              type:
+                - object
+                - 'null'
+        long_term_weight_goal_kg:
+          type:
+            - number
+            - 'null'
+        body_comp_goal:
+          type:
+            - object
+            - 'null'
+        training_day:
+          type:
+            - object
+            - 'null'
+        nutrition:
+          type:
+            - object
+            - 'null'
+        logging_rules:
+          type:
+            - object
+            - array
+            - 'null'
+        performance_goals:
+          type:
+            - object
+            - 'null'
+        override:
+          type:
+            - object
+            - 'null'

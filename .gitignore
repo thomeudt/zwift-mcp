@@ -1,0 +1,15 @@
+node_modules/
+coverage/
+dist/
+.cache/
+.eslintcache
+*.log
+
+.env
+.env.*
+!.env.example
+
+.DS_Store
+.idea/
+.vscode/
+data/
