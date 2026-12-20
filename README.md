@@ -1,40 +1,40 @@
 # Zwift MCP
 
-Der Server verbindet Claude und ChatGPT über Streamable HTTP mit deinem Training.
-Er erstellt Zwift-Workouts, plant sie über intervals.icu und verarbeitet Fahrten,
-Gym-Sätze und Tagesdaten in MetricCore. Die 26 standardmäßig aktiven Tools sind
-über `https://<deine-domain>/mcp` erreichbar.
+Connect Claude and ChatGPT to your training over Streamable HTTP. Build Zwift
+workouts, schedule them via Intervals.icu, and manage rides, strength training,
+and daily records in MetricCore. The 26 tools enabled by default are available at
+`https://<your-domain>/mcp`.
 
-## Einrichtung
+## Setup
 
-1. Verwende Node.js 24 und npm. Kopiere `.env.example` nach `.env` und beschränke
-   den Zugriff mit `chmod 600 .env`. Lege `PUBLIC_BASE_URL` als öffentliche HTTPS-Adresse
-   ohne abschließenden Schrägstrich, Pfad oder `/mcp` fest. Diese Adresse heißt unten `<BASE>`.
-2. Erzeuge mit `openssl rand -base64 32` den Wert für `TOKEN_ENC_KEY`. Bewahre ihn getrennt
-   von der SQLite-Sicherung auf. Ohne ihn sind gespeicherte Google-Refresh-Tokens und der
-   automatisch erzeugte Signaturschlüssel unbrauchbar. Lasse `JWT_SIGNING_KEY` für das
-   persistente ES256-Schlüsselpaar leer. Alternativ unterstützt die Variable einen
-   separaten zufälligen Base64-Schlüssel mit mindestens 32 Byte für HS256.
-3. Ergänze im **bestehenden Google-Webclient von MetricCore** die autorisierte Redirect-URI
-   `<BASE>/oauth/google/callback`. Trage dessen `GOOGLE_CLIENT_ID` und
-   `GOOGLE_CLIENT_SECRET` ein. Setze `ALLOWED_EMAILS` auf deine verifizierte Google-Adresse.
-   Das Konto muss auch bei MetricCore freigeschaltet sein.
-4. Stelle das Google-Projekt für den Dauerbetrieb auf **In production**.
-   Google nennt für externe Projekte im Testmodus sieben Tage Refresh-Token-Laufzeit,
-   nimmt reine Basis-Scopes wie die hier verwendeten `openid email profile` aber aus.
-   Für diese Scopes ist keine Prüfung sensibler Berechtigungen nötig.
-   Siehe [Google zur Lebensdauer](https://developers.google.com/identity/protocols/oauth2#expiration)
-   und [Google zur Prüfung](https://support.google.com/cloud/answer/13464323).
-5. Erzeuge in den Einstellungen von intervals.icu unter „Developer Settings“ einen
-   API-Key. Setze `INTERVALS_API_KEY` und deine Athleten-ID `INTERVALS_ATHLETE_ID`
-   (z. B. `i12345`). Verbinde Zwift in intervals.icu und aktiviere die Übertragung
-   geplanter Workouts und den Import von Aktivitäten. Gleiche die Rad-FTP in Zwift
-   und intervals.icu ab. Standard für `INTERVALS_WORKOUT_TYPE` ist `VirtualRide`.
-6. Verwende zunächst genau eine E-Mail-Adresse. Der erste Zugriff auf intervals.icu
-   bindet den konfigurierten Athleten an dieses Google-Konto. Die übrigen Daten sind
-   ebenfalls nach Google-`sub` getrennt. Details stehen in [den Annahmen](docs/ASSUMPTIONS.md).
+1. Use Node.js 24 and npm. Copy `.env.example` to `.env` and restrict access with
+   `chmod 600 .env`. Set `PUBLIC_BASE_URL` to a public HTTPS origin without a
+   trailing slash or path. The instructions below refer to this origin as `<BASE>`.
+2. Run `openssl rand -base64 32` to generate `TOKEN_ENC_KEY`. Store it separately
+   from the SQLite backup. The key is required to recover saved Google refresh
+   tokens and the generated signing key. Leave `JWT_SIGNING_KEY` empty to use a
+   persistent ES256 key pair, or supply a separate random Base64 key of at least
+   32 bytes to use HS256.
+3. Add `<BASE>/oauth/google/callback` as an authorized redirect URI on
+   **MetricCore's existing Google web client**. Set `GOOGLE_CLIENT_ID` and
+   `GOOGLE_CLIENT_SECRET` from that client. Set `ALLOWED_EMAILS` to your verified
+   Google email address and make sure MetricCore also allows that account.
+4. Set the Google project's publishing status to **In production** for ongoing
+   use. Google documents a seven-day refresh token lifetime for external apps
+   in testing, with an exception for apps that request only basic scopes such
+   as `openid email profile`. These scopes do not require sensitive-scope
+   verification. See [Google's token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration)
+   and [verification guidance](https://support.google.com/cloud/answer/13464323).
+5. Create an API key in the Intervals.icu developer settings. Set
+   `INTERVALS_API_KEY` and `INTERVALS_ATHLETE_ID` (for example, `i12345`).
+   Connect Zwift to Intervals.icu and enable scheduled workout sync and activity
+   import. Use the same cycling FTP in Zwift and Intervals.icu. The default
+   `INTERVALS_WORKOUT_TYPE` is `VirtualRide`.
+6. Start with one email address. The first Intervals.icu request binds the
+   configured athlete to that Google account. Other records are also scoped by
+   Google `sub`. See [assumptions and limitations](docs/ASSUMPTIONS.md).
 
-## Lokaler Betrieb
+## Run locally
 
 ```sh
 npm ci
@@ -43,29 +43,29 @@ npm run build
 npm start
 ```
 
-`npm run dev` startet den TypeScript-Watcher. `npm run check` führt ESLint ohne
-erlaubte Warnungen, Prettier, Typecheck und Vitest aus. Für den Integrationstest
-muss ein temporärer Loopback-Port verfügbar sein. `npm run lint:fix` und
-`npm run format` korrigieren automatisch behebbare Probleme.
+`npm run dev` starts the TypeScript watcher. `npm run check` runs ESLint with
+zero warnings allowed, Prettier, the TypeScript checker, and Vitest. The
+integration test needs a temporary loopback port. Use `npm run lint:fix` and
+`npm run format` to apply automatic fixes.
 
-## Proxmox mit Docker Compose
+## Proxmox with Docker Compose
 
-Verwende eine Linux-VM mit Docker und Compose. Als Startgröße für einen Nutzer
-sind 2 vCPU, 2 GiB RAM und 16 GiB Speicher vorgesehen. Der Build läuft auf der
-VM, damit das native SQLite-Modul zur Architektur des Gasts passt.
+Use a Linux VM with Docker and Compose. For one user, start with 2 vCPUs,
+2 GiB of RAM, and 16 GiB of disk space. Build on the VM so the native SQLite
+module matches the guest architecture.
 
-Übertrage das Projekt ohne lokale Geheimnisse aus dem Projektordner auf die VM.
-Ersetze das SSH-Ziel durch das Konto mit Docker-Zugriff.
+Copy the project files from the repository root to the VM. Set the SSH target
+to an account with Docker access. The command excludes your local `.env`.
 
 ```sh
-TARGET=benutzer@vm
+TARGET=user@vm
 ssh "$TARGET" 'mkdir -p ~/zwift-mcp'
 tar -cf - .dockerignore .npmrc .env.example Dockerfile compose.yaml package.json package-lock.json tsconfig*.json src |
   ssh "$TARGET" 'tar -xf - -C ~/zwift-mcp'
 ```
 
-Lege auf der VM in `~/zwift-mcp` die oben beschriebene `.env` an.
-Der folgende Befehl erzeugt die Datei nur beim ersten Aufruf.
+Set up `.env` as described above. Run these commands on the VM to create the
+file if one does not already exist.
 
 ```sh
 cd ~/zwift-mcp
@@ -73,15 +73,14 @@ umask 077
 test -e .env || cp .env.example .env
 ```
 
-Der Standard `BIND_ADDRESS=127.0.0.1` passt zu einem HTTPS-Proxy oder Tunnel,
-der direkt auf der VM läuft. Bei einem separaten Proxy setze in `.env`
-`BIND_ADDRESS` auf die feste LAN-IP der VM. Erlaube in der Proxmox-Firewall
-den Zugriff auf `HOST_PORT` (Standard 8080) nur von der Proxy-IP. Veröffentliche
-den HTTP-Port nicht im Internet. Compose setzt intern Port 8080 und speichert
-SQLite in einem benannten Volume unter `/app/data`.
+The default `BIND_ADDRESS=127.0.0.1` works with a proxy or tunnel on the same VM.
+For a separate proxy, set `BIND_ADDRESS` in `.env` to the VM's fixed LAN IP.
+Permit access to `HOST_PORT` (8080 by default) in the Proxmox firewall only from
+the proxy's IP. Keep the HTTP port private. Compose uses port 8080 inside the
+container and stores SQLite in a named volume mounted at `/app/data`.
 
-Starte nach dem Ausfüllen der Konfiguration den Dienst. Dieselben Befehle
-aktualisieren ihn nach einer erneuten Übertragung des Projekts.
+Start the service after configuring `.env`. To update it, copy the new project
+files to the VM and run the same commands.
 
 ```sh
 docker compose config --quiet
@@ -90,11 +89,11 @@ docker compose ps
 docker compose logs --tail 30
 ```
 
-Der Healthcheck prüft die OAuth-Challenge von `/mcp`. Für Backups sichere
-das Volume und die Schlüssel getrennt. `docker compose down` behält das Volume.
-Die Option `--volumes` würde auch die gespeicherten Daten löschen.
+The health check verifies the OAuth challenge from `/mcp`. Back up the volume
+and keys separately. `docker compose down` retains the volume. Adding
+`--volumes` deletes the stored data.
 
-## Docker und HTTPS
+## Docker and HTTPS
 
 ```sh
 docker build -t zwift-mcp:local .
@@ -103,16 +102,16 @@ docker run -d --name zwift-mcp --restart unless-stopped \
   -v zwift-mcp-data:/app/data zwift-mcp:local
 ```
 
-Die Befehle verwenden den Standardport und `DB_PATH=./data/zwift-mcp.sqlite`.
-Der Container läuft als Benutzer `node`. Bei einem Bind-Mount braucht er
-Schreibrechte im Datenverzeichnis. Sichere die Datenbank inklusive WAL konsistent
-und schütze die Sicherungen wie Gesundheitsdaten.
+These commands use the default port and `DB_PATH=./data/zwift-mcp.sqlite`.
+The container runs as the `node` user. If you use a bind mount, give that user
+write access to the data directory. Take a consistent SQLite backup that
+accounts for the write-ahead log (WAL) and protect it as health data.
 
-Betreibe genau eine Instanz hinter einem TLS-Reverse-Proxy. Leite **alle Pfade**
-einschließlich `/.well-known/`, `/register`, `/authorize`, `/oauth/google/callback`
-und `/token` weiter. Der Proxy muss eingehende Forwarding-Header überschreiben
-und `Authorization`, `Origin` und Cookies durchreichen. Vermeide Zugriffslogs mit
-Query-Strings, Headern oder Bodies. Beispiel für ein Caddyfile auf dem Docker-Host
+Run one instance behind a TLS reverse proxy. Forward **all paths**, including
+`/.well-known/`, `/register`, `/authorize`, `/oauth/google/callback`, and `/token`.
+Configure the proxy to overwrite incoming forwarding headers and pass through
+`Authorization`, `Origin`, and cookies. Keep query strings, headers, and request
+bodies out of access logs. This Caddyfile example runs on the Docker host.
 
 ```caddyfile
 zwift-mcp.example.de {
@@ -120,28 +119,25 @@ zwift-mcp.example.de {
 }
 ```
 
-Prüfe mit `curl -i https://zwift-mcp.example.de/mcp` die Antwort `401` samt
-`WWW-Authenticate`. Unter `/.well-known/oauth-authorization-server` muss der
-öffentliche HTTPS-Issuer stehen. Anfragen mit gültigem Token verwenden POST.
-Der zustandslose Transport bietet keinen separaten SSE-Kanal über GET.
+Run `curl -i https://zwift-mcp.example.de/mcp` to check for a `401` response
+with a `WWW-Authenticate` header. The metadata at
+`/.well-known/oauth-authorization-server` should report the public HTTPS issuer.
+Use POST for authenticated MCP requests. The transport is stateless and has no
+separate SSE connection over GET.
 
-## Claude und ChatGPT verbinden
+## Connect Claude and ChatGPT
 
-- **[Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)**.
-  Öffne Einstellungen → Connectors → Custom Connector. Trage `<BASE>/mcp` ein,
-  wähle OAuth und Claudes OAuth-Client (CIMD) oder automatische Registrierung (DCR).
-  Verbinde den Connector und melde dich mit dem freigegebenen Google-Konto an.
-- **[ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)**.
-  Aktiviere bei Bedarf den Entwicklermodus oder lasse ihn im Workspace freischalten.
-  Erstelle unter Apps bzw. Connectors eine eigene App mit `<BASE>/mcp` und OAuth.
-  Verwende [CIMD oder DCR](https://developers.openai.com/plugins/build/auth),
-  schließe die Google-Anmeldung ab und aktiviere die App im Chat.
-  Schreibzugriffe hängen von Tarif, Workspace und Freigaben ab. Die Lesetools
-  lassen sich unabhängig davon nutzen.
+- **Claude.** Go to Settings → Connectors → Custom Connector. Enter `<BASE>/mcp`,
+  select OAuth, and use Claude's OAuth client (CIMD) or automatic registration
+  (DCR). Connect and sign in with the allowed Google account. [Claude setup guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+- **ChatGPT.** Enable developer mode if required by your workspace. Create a
+  custom app under Apps or Connectors with `<BASE>/mcp` and OAuth. Use CIMD or DCR,
+  finish the Google sign-in, and enable the app in chat. Write access depends on
+  your plan and workspace permissions. [ChatGPT setup guide](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [OAuth client registration](https://developers.openai.com/plugins/build/auth)
 
-Bei manueller Registrierung hinterlege in `STATIC_CLIENTS` ein JSON-Array
-und gib dieselbe ID und dasselbe Secret im Client ein. Verwende für ChatGPT exakt
-die angezeigte Redirect-URI. Beispiel für Claude mit Platzhalter
+For manual registration, set `STATIC_CLIENTS` to a JSON array and enter the
+same ID and secret in the client. Copy the exact redirect URI shown by ChatGPT.
+This example uses a placeholder secret for Claude.
 
 ```json
 [
@@ -153,138 +149,151 @@ die angezeigte Redirect-URI. Beispiel für Claude mit Platzhalter
 ]
 ```
 
-Die Standardliste `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com` gilt für alle
-Registrierungsarten. Ergänze `localhost` nur für lokale Tests. Die Anmeldung nutzt
-PKCE S256. Access-Tokens gelten eine Stunde. Refresh-Tokens rotieren mit 30 Tagen
-Laufzeit. Wiederverwendung sperrt die zugehörige Token-Familie. Bei widerrufener
-Google-Freigabe den Connector neu verbinden.
+The default `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com` applies to all
+registration methods. Add `localhost` only for local testing. Sign-in uses
+PKCE S256. Access tokens last one hour. Refresh tokens rotate and last 30 days.
+Reusing a rotated refresh token revokes its token family. Reconnect if Google
+access is revoked.
 
-## Erste Schritte im Chat
+## Use it in chat
 
-- „Zeige mein Athletenprofil und die letzten sieben Tage mit VirtualRide.“
-- „Erstelle 60 Minuten Zone 2 mit Warm-up und Cooldown. Zeige mir IF und TSS.
-  Plane die Einheit nach meiner Bestätigung für morgen ein.“
-- „Lies mein Gym-Training von heute. Ergänze einen Satz Kniebeugen mit 8 Wiederholungen
-  und 60 kg.“ Prüfe vor einem erneuten Versuch mit `gym_get`, ob der Satz gespeichert wurde.
-- „Übernimm die letzte Zwift-Fahrt in den heutigen Trainingstag und zeige die Änderungen.“
-- „Vergleiche mein FTP-Ziel im Coach-Dashboard mit der Arbeits-FTP.“
+- “Show my athlete profile and my VirtualRide activities from the last seven days.”
+- “Build a 60-minute Zone 2 workout with a warm-up and cooldown. Show me IF and
+  TSS, then schedule it for tomorrow after I confirm.”
+- “Read today's gym session and append one set of squats at 60 kg for eight reps.”
+  Check with `gym_get` before retrying an append.
+- “Import my latest Zwift ride into today's training record and show the changes.”
+- “Compare my dashboard FTP target with my working FTP.”
 
-| Bereich       | Tools                                                                                    |
-| ------------- | ---------------------------------------------------------------------------------------- |
-| Workouts      | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                    |
-| Fahrten       | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load` |
-| Profil        | `athlete_profile`, `athlete_set_ftp`                                                     |
-| Masterplan    | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                            |
-| Tagesplanung  | `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `compare_daily_plan`            |
-| Trainingstage | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                    |
-| MetricCore    | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`             |
+| Area             | Tools                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------- |
+| Workouts         | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                    |
+| Rides            | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load` |
+| Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                     |
+| Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                            |
+| Daily planning   | `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `compare_daily_plan`            |
+| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                    |
+| MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`             |
 
-`workout_build` erhält `name`, optional `description` und `steps`. Für 70 % FTP
-verwende z. B. `{"type":"steady","sec":600,"power":0.7,"cadence":90}`.
-Übergebe die erhaltene `workout_id` an `workout_schedule` oder sende ein
-Inline-Workout als `workout`. Für den manuellen Export mit `target=local`
-lies die zurückgegebene XML-Ressource und speichere sie als `.zwo` in
-`Dokumente/Zwift/Workouts/<ID>`. Mit `rescale=false` geht das ohne Profilabruf.
+`workout_build` accepts `name`, `steps`, and an optional `description`. A 10-minute
+step at 70% of FTP and 90 rpm looks like
+`{"type":"steady","sec":600,"power":0.7,"cadence":90}`.
+Pass the returned `workout_id` to `workout_schedule` or provide an inline
+`workout`. To export manually, use `target=local` and save the returned XML
+resource as a `.zwo` file in `Documents/Zwift/Workouts/<ID>`. Set `rescale=false`
+to skip the profile lookup.
 
-`athlete_set_ftp` mit `kind=work` ändert die lokale Arbeits-FTP. Nach einem Test
-setzt `kind=reference` die Referenz auch in intervals.icu. Stelle danach denselben
-Wert in Zwift ein. Prüfe bei `reschedule_future=true` die Listen `updated`,
-`skipped` und `failed`.
+Use `athlete_set_ftp` with `kind=work` to update the local working FTP.
+After an FTP test, `kind=reference` updates the reference in Intervals.icu.
+Set the same reference value in Zwift. With `reschedule_future=true`, review the
+`updated`, `skipped`, and `failed` lists.
 
-`log_write` führt Objekte tief zusammen. Explizit übergebene Arrays ersetzen
-die jeweilige Liste. Zum Anhängen von Sätzen nutze `gym_append_sets`.
-Der Parameter `ride_from_activity_id` übernimmt Fahrtdaten ins angegebene Datum.
+`log_write` merges nested object fields. An explicitly supplied array replaces
+the existing array. Use `gym_append_sets` to add sets. Set
+`ride_from_activity_id` to import ride data into the selected date.
 
-Clients mit Unterstützung für Ressourcen können `zwift://athlete/zones`,
-`zwift://workouts/{id}.zwo` und `zwift://plan/week` lesen. Die Prompts heißen
-`z2_session`, `post_ride` und `weekly_review`.
+Clients that support MCP resources can read `zwift://athlete/zones`,
+`zwift://workouts/{id}.zwo`, and `zwift://plan/week`. The available prompts are
+`z2_session`, `post_ride`, and `weekly_review`.
 
-## Tagespläne und Soll-Ist-Vergleich
+## Daily plans and plan-versus-actual comparison
 
-**Implementiert** sind `DAY_PLAN v1`, die dauerhafte Speicherung und der
-SOLL-IST-Vergleich. Laut [OpenAPI-Spezifikation](docs/metriccore-openapi.yaml)
-generiert `POST /api/coach/day-plan` einen Plan. MetricCore speichert ihn über
-`PUT /api/daily-plans/{date}` in `daily_plans` pro Nutzer und Datum. Die beiden
-GET-Routen liefern einen einzelnen Plan oder einen Zeitraum. Der MCP-Server
-vergleicht den Plan mit den getrennt gespeicherten Ist-Daten aus `actuals`.
+MetricCore generates a `DAY_PLAN v1` with `POST /api/coach/day-plan` and stores
+it by account and date in `daily_plans` through `PUT /api/daily-plans/{date}`.
+The two GET routes return a single plan or a date range. The MCP server compares
+plans against the separately stored `actuals` records. [OpenAPI specification](docs/metriccore-openapi.yaml)
 
-### Coaching-Ablauf
+### Coaching workflow
 
-1. Vor jeder Tagesplanung und vor Änderungen mit `get_daily_plan` den aktuellen
-   Stand lesen. Nur eine erfolgreiche Antwort mit `plan: null` bedeutet, dass
-   kein Plan vorliegt. Bei einem Abruffehler keinen bestehenden Plan überschreiben.
-2. Den vereinbarten Plan vollständig mit `save_daily_plan` speichern. Für neue
-   Pläne `planned` verwenden. Bei Änderungen alle unveränderten Angaben aus
-   dem gelesenen Plan übernehmen und den Status auf `updated` setzen.
-3. Für Wochenplanung und Rückblick mit `list_daily_plans` die Sollwerte laden.
-   Für Tagesabschluss und Adhärenz mit `compare_daily_plan` die Abweichungen
-   prüfen und bei der nächsten Planung berücksichtigen. Fehlende Ist-Werte
-   bleiben unbekannt und zählen nicht als ausgefallenes Training.
+1. Use `get_daily_plan` before creating or modifying a plan. A successful
+   response with `plan: null` means the date has no saved plan. Resolve any
+   read error before replacing a plan.
+2. Save the complete agreed plan with `save_daily_plan`. Use `planned` for a new
+   plan. For an edit, carry forward unchanged fields and set `status` to `updated`.
+3. Use `list_daily_plans` when planning or reviewing a week. At the end of the
+   day, use `compare_daily_plan` to review differences and inform the next plan.
+   Treat missing actuals as unknown.
 
-Vor Erweiterungsvorschlägen zuerst `tools/list` samt Beschreibungen und
-Eingabeschemas mit der vollständigen OpenAPI-Spezifikation abgleichen.
-Tool-Registrierung, Nutzung im Coaching und Erreichbarkeit der jeweiligen
-Installation getrennt bewerten.
+When considering an extension, compare the advertised descriptions and input
+schemas from `tools/list` with the full OpenAPI specification. Check what is
+registered, what the coaching workflow uses, and what the deployed installation
+can reach.
 
-### Schnittstellen und Betrieb
+### API and deployment
 
-Bei der Ersteinrichtung das MetricCore-Backend mit `npm ci` installieren und
-nach einer Datenbanksicherung starten. Es legt `daily_plans` automatisch an.
-Danach den MCP-Container starten und die Tools im Connector laden.
+On first setup, back up the MetricCore database, install the backend dependencies
+with `npm ci`, and start the backend. It creates `daily_plans` automatically.
+Start the MCP container and load its tools in your connector.
 
-- `save_daily_plan` erwartet unter `plan` ein vollständiges
-  [DAY_PLAN-v1-Objekt](test/fixtures/day-plan.json). Pro Konto und Datum
-  existiert ein Plan. Der Aufruf ersetzt ihn vollständig. Lies vor einer
-  Änderung den gespeicherten Stand und verwende für die Änderung `status: "updated"`.
-- `get_daily_plan` und `compare_daily_plan` verwenden ohne `date` den heutigen Tag.
-  Ohne Plan ist `plan` gleich `null`. Fehlt eine der beiden Seiten, liefert
-  der Vergleich die vorhandene Seite und `comparison: null`.
-- `list_daily_plans` erwartet `from` und `to` als ISO-Datum und liefert die
-  gespeicherten Pläne für bis zu 366 Tage inklusive beider Grenzen.
-- `compare_daily_plan` berechnet IST minus SOLL für Satzanzahl, Fahrtdaten
-  und Makros. Bei Supplements stellt es geplante und erfasste Einnahme gegenüber.
-  Ein positiver Wert bei der Pulsdrift bedeutet eine Überschreitung
-  des Grenzwerts in Prozentpunkten. Fehlende Messwerte bleiben `null`.
+- `save_daily_plan` expects a complete `DAY_PLAN v1` object under `plan`.
+  It replaces the existing plan for that account and date. Read the current
+  plan before editing. [Example payload](test/fixtures/day-plan.json)
+- `get_daily_plan` and `compare_daily_plan` default to today. An absent plan
+  gives `plan: null`. If either side is missing, the comparison returns the
+  available side and `comparison: null`.
+- `list_daily_plans` accepts ISO dates in `from` and `to` and returns up to
+  366 days, including both endpoints.
+- `compare_daily_plan` subtracts targets from actuals for set counts, ride data,
+  and macros. It shows planned and recorded supplement intake side by side.
+  Positive heart rate drift differences indicate how far the drift exceeded
+  the limit in percentage points. Missing measurements remain `null`.
 
-Beispiel für den Chat
+> Read my plan for tomorrow. Apply the changes we discussed and save the complete
+> plan after I confirm. Also compare today's training with today's targets.
 
-> Lies zuerst meinen Plan für morgen. Übernimm die besprochenen Änderungen
-> und speichere den vollständigen Tagesplan nach meiner Bestätigung.
-> Vergleiche außerdem das heutige Training mit den heutigen Vorgaben.
+Use `workout_schedule`, `log_write`, and `athlete_set_ftp` for calendar uploads,
+actuals, and FTP changes. Saving a daily plan only updates that plan.
 
-Das Speichern eines Tagesplans löst weder einen Kalender-Upload noch eine
-Änderung der Ist-Daten oder der FTP aus. Nutze dafür getrennt
-`workout_schedule`, `log_write` oder `athlete_set_ftp`.
+In MetricCore, open **Admin und Prep** (Admin and Prep) to load an MCP-saved plan
+for the selected date into the JSON field. **Plan laden & Formular füllen**
+loads it into the form the same way as a manual JSON import.
+
+### Morning check-in
+
+Before planning the day, use `log_write` to save the reported actuals for that
+date. Use `sleep_h`, `stress`, and the optional fields below. Include
+`morning_weight_kg` only when measured. Then save the agreed daily plan with
+`save_daily_plan`. When supplementing a record, send only the fields to change.
+
+| Field                              | Example          |
+| ---------------------------------- | ---------------- |
+| `changes.morning_check.energy`     | `feeling rested` |
+| `changes.morning_check.soreness`   | `no soreness`    |
+| `changes.morning_check.discomfort` | `no discomfort`  |
+
+Each field accepts 1–500 characters of free text after trimming. Keep explicit
+negative reports as text and omit unreported values. Use `gym.feels` for
+training-specific joint feedback.
+
+Run `curl -si https://zwift-mcp.example.de/mcp` against your deployment to check the server without signing in.
+The `X-MetricCore-Morning-Check` header lists the three keys. Refresh the
+connected client's tool list and inspect the `log_write` schema.
 
 ## Masterplan
 
-MetricCore übernimmt beim ersten Zugriff die ausgewählte Planvariante aus
-`plans/` als Version 1 in SQLite. Versionen gehören zum Google-Konto und
-zur Planvariante. Dashboard und Coach verwenden die neueste gespeicherte
-Version dieser Variante.
+On first access, MetricCore imports the selected plan from `plans/` into SQLite
+as version 1. Revisions are scoped to the Google account and plan variant.
+The dashboard and coach use the latest saved revision of the selected variant.
 
-- `get_masterplan` liest den Plan. Mit `section` lässt sich etwa nur
-  `strategy`, `goals` oder `training.macrocycle` abrufen. Mit `version`
-  lässt sich eine frühere Fassung lesen.
-- `save_masterplan` erwartet `plan_id`, `expected_version` und `markdown`.
-  Der Server vergibt die nächste Versionsnummer. Falls `version` mitgegeben
-  wird, muss sie dieser Nummer entsprechen. Bei einem Konflikt den aktuellen
-  Plan laden und die Änderungen darauf anwenden.
-- `get_masterplan_history` listet Versionen der ausgewählten Variante von
-  neu nach alt. `limit` und `offset` blättern durch die Liste.
+- `get_masterplan` reads the plan. Use `section` for part of it, such as
+  `strategy`, `goals`, or `training.macrocycle`. Use `version` to read a past revision.
+- `save_masterplan` accepts `plan_id`, `expected_version`, and `markdown`.
+  The server assigns the next version number. If you supply `version`, it
+  must match that number. On conflict, load the current plan and reapply the changes.
+- `get_masterplan_history` lists revisions of the selected variant newest first.
+  Use `limit` and `offset` to page through the results.
 
-Für messbare Ziele und Periodisierung den betreffenden JSON-Abschnitt laden,
-bearbeiten und mit seinem Marker zurückgeben. Jeder mitgesendete Abschnitt
-ersetzt das jeweilige Feld vollständig. Ausgelassene Abschnitte bleiben
-erhalten. Freier Markdown-Text aktualisiert die Strategie. Ein Beispiel für
-einen einzelnen Trainingsphasen-Abschnitt
+To update measurable goals or training phases, load the relevant JSON section,
+edit it, and send it back with its marker. Each submitted section replaces its
+entire field. Omitted sections stay as they are. Free-form Markdown updates
+the strategy. This example replaces the training phase section.
 
 ````markdown
 ```json metriccore:training.macrocycle
 [
   {
     "phase_id": "winter",
-    "name": "Winteraufbau",
+    "name": "Winter base",
     "start_date": "2027-01-01",
     "end_date": "2027-02-28",
     "ftp_target_W": 260
@@ -293,33 +302,11 @@ einen einzelnen Trainingsphasen-Abschnitt
 ```
 ````
 
-Das Dashboard nutzt bei FTP-Zielen zuerst die aktive Phase und dann ein
-allgemeines Ziel aus `goals.performance.bike.ftp_target_W`. Ein allgemeines
-Gewichtsziel kann in `goals.long_term_weight_goal_kg` stehen. Außerhalb der
-Phasendaten meldet das Dashboard keine aktive Phase.
+The dashboard uses the active phase's FTP target first, then the general target
+in `goals.performance.bike.ftp_target_W`. Set a general weight target in
+`goals.long_term_weight_goal_kg`. The dashboard reports an active phase only
+when the selected date falls within its range.
 
-In MetricCore lässt sich ein über MCP gespeicherter Tagesplan unter **Admin
-und Prep** für das gewählte Datum ins JSON-Feld laden. **Plan laden &
-Formular füllen** übernimmt ihn wie beim manuellen Import in das Formular.
+## License
 
-### Morgencheck
-
-Vor der Tagesplanung die gemeldeten Ist-Werte mit `log_write` für das gleiche
-Datum speichern. Verwende `sleep_h`, `stress` und bei Bedarf
-`morning_check.energy`, `morning_check.soreness` und
-`morning_check.discomfort`. Sende `morning_weight_kg` nur bei einer Messung.
-Danach den vereinbarten Tagesplan getrennt mit `save_daily_plan` sichern.
-Bei Ergänzungen an `log_write` nur die geänderten Felder übergeben.
-
-Die vollständigen MCP-Schlüssel lauten `changes.morning_check.energy`,
-`changes.morning_check.soreness` und `changes.morning_check.discomfort`.
-Jeder Schlüssel ist optional. Er akzeptiert Freitext mit 1 bis 500 Zeichen
-nach dem Trimmen. Beispiele sind `fit`, `kein Muskelkater` und
-`keine Beschwerden`. Eine explizite verneinende Angabe bleibt als Text
-erhalten. Ohne Angabe das Feld weglassen. Trainingsbezogene Gelenkwerte
-unter `gym.feels` haben eine eigene Bedeutung.
-
-Mit `curl -si https://mcmcp.cloudfleet.de/mcp` lässt sich der Serverstand
-ohne Anmeldung prüfen. Der Header `X-MetricCore-Morning-Check` nennt die
-drei Schlüssel. Die Tool-Liste des verbundenen Clients anschließend
-aktualisieren und das Schema von `log_write` prüfen.
+[MIT](LICENSE)
