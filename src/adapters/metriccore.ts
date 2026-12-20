@@ -157,7 +157,8 @@ export class MetricCore {
     let delta: Fields = patch;
     if (append) {
       const sets = record(old.gym) ? old.gym.sets : undefined;
-      if (sets != null && !Array.isArray(sets)) throw new PublicError('Invalid stored gym sets.');
+      if (sets !== undefined && sets !== null && !Array.isArray(sets))
+        throw new PublicError('Invalid stored gym sets.');
       delta = {
         ...patch,
         gym: { ...patch.gym, sets: [...(sets ?? []), ...(patch.gym?.sets ?? [])] },

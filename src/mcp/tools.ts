@@ -1,0 +1,288 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { PublicError } from '../config.js';
+import { identifier, importedRide } from '../adapters/intervals.js';
+import { changes, gymSet } from '../adapters/metriccore.js';
+import { adapter as strava } from '../adapters/strava.js';
+import { adapter as zwift } from '../adapters/zwiftUnofficial.js';
+import { workout } from '../engine/workout.js';
+import { serialize, type Context } from './context.js';
+
+const date = z.iso.date();
+const range = { from: date, to: date };
+const id = z.union([identifier, z.int().positive()]);
+type Result = Record<string, unknown>;
+function summary(name: string, result: Result) {
+  const count = Array.isArray(result.items) ? result.items.length + ' items.' : '';
+  const fields = [
+    'date',
+    'duration_sec',
+    'IF',
+    'TSS',
+    'uri',
+    'event_id',
+    'hint',
+    'reference_ftp',
+    'working_ftp',
+    'factor',
+    'warning',
+    'reminder',
+    'deleted',
+    'id',
+    'ftp_target',
+    'failed',
+    'skipped',
+  ];
+  const values = fields
+    .filter((k) => result[k] !== undefined && result[k] !== null)
+    .map((k) => k + '=' + JSON.stringify(result[k]))
+    .join(' ');
+  return [name, count, values || (!count ? 'Completed.' : '')].filter(Boolean).join(' ');
+}
+export function tools(server: McpServer, { api, metric, planner, today, c, sub }: Context) {
+  function add<S extends z.ZodRawShape>(
+    name: string,
+    description: string,
+    shape: S,
+    run: (input: z.output<z.ZodObject<S>>) => Promise<Result> | Result,
+    mode: 'read' | 'local' | 'write' | 'append' | 'delete' = 'read',
+  ) {
+    const read = mode === 'read' || mode === 'local';
+    const schema = z.strictObject(shape);
+    server.registerTool(
+      name,
+      {
+        description,
+        inputSchema: schema,
+        annotations: {
+          readOnlyHint: read,
+          openWorldHint: mode !== 'local',
+          destructiveHint: mode === 'delete' || name === 'log_write' || name === 'athlete_set_ftp',
+          idempotentHint: mode !== 'append',
+        },
+      },
+      async (raw: unknown) => {
+        try {
+          const input = schema.parse(raw);
+          if (
+            'from' in input &&
+            'to' in input &&
+            typeof input.from === 'string' &&
+            typeof input.to === 'string' &&
+            input.from > input.to
+          )
+            throw new PublicError('Start date must not follow end date.');
+          const result = read ? await run(input) : await serialize(sub, async () => run(input));
+          return {
+            structuredContent: result,
+            content: [{ type: 'text' as const, text: summary(name, result) }],
+          };
+        } catch (e) {
+          const text =
+            e instanceof PublicError
+              ? e.message
+              : e instanceof z.ZodError
+                ? 'Invalid data at ' +
+                  e.issues
+                    .map((i) => i.path.join('.') + ' ' + i.message)
+                    .join(', ')
+                    .slice(0, 400)
+                : 'Operation failed. Check service availability and credentials.';
+          return {
+            isError: true,
+            structuredContent: { error: text },
+            content: [{ type: 'text' as const, text }],
+          };
+        }
+      },
+    );
+  }
+  add(
+    'workout_build',
+    'Validate a cycling workout in FTP fractions (no heart-rate targets), calculate duration, IF and TSS, and generate downloadable ZWO XML.',
+    workout.shape,
+    (x) => planner.build(workout.parse(x)),
+    'local',
+  );
+  add(
+    'workout_schedule',
+    'Schedule a saved or inline workout on Intervals or prepare a local ZWO download. Supply exactly one of workout_id and workout.',
+    {
+      workout_id: identifier.optional(),
+      workout: workout.optional(),
+      date: date.default(today),
+      target: z.enum(['intervals', 'local']).default('intervals'),
+      rescale: z.boolean().default(true),
+    },
+    (x) => {
+      if (!!x.workout === !!x.workout_id)
+        throw new PublicError('Supply exactly one workout or workout_id.');
+      return planner.schedule(
+        x.workout ?? planner.read(x.workout_id!).original,
+        x.date,
+        x.target,
+        x.rescale,
+      );
+    },
+    'write',
+  );
+  add('workout_list', 'List planned workouts in an inclusive date range.', range, async (x) => ({
+    items: await api.events(x),
+  }));
+  add(
+    'workout_delete',
+    'Delete one workout by its Intervals event ID.',
+    { event_id: z.int().positive() },
+    (x) => planner.remove(x.event_id),
+    'delete',
+  );
+  add(
+    'activity_list',
+    'List cycling activities in a date range. Optionally select an activity type such as VirtualRide.',
+    { ...range, type: z.string().optional() },
+    async (x) => ({ items: await api.activities(x, x.type) }),
+  );
+  add(
+    'activity_get',
+    'Read activity summary and laps or intervals.',
+    { activity_id: identifier },
+    async (x) => ({
+      activity: await api.activity(x.activity_id),
+      intervals: await api.laps(x.activity_id),
+    }),
+  );
+  add(
+    'activity_streams',
+    'Read time series. Use stride to keep every Nth sample.',
+    {
+      activity_id: identifier,
+      types: z
+        .array(z.enum(['watts', 'heartrate', 'cadence', 'time']))
+        .min(1)
+        .max(4)
+        .default(['watts', 'heartrate', 'cadence']),
+      stride: z.int().positive().default(1),
+    },
+    async (x) => ({ items: await api.streams(x.activity_id, x.types, x.stride), stride: x.stride }),
+  );
+  add(
+    'activity_compare',
+    'Compare power, normalized power, heart rate, watts per bpm and decoupling for two or more rides or intervals.',
+    {
+      items: z
+        .array(z.strictObject({ activity_id: identifier, interval_id: id.optional() }))
+        .min(2)
+        .max(20),
+    },
+    async (x) => ({
+      items: await Promise.all(
+        x.items.map((i) => api.compare(i.activity_id, i.interval_id?.toString())),
+      ),
+    }),
+  );
+  add('training_load', 'Read daily CTL, ATL and form (CTL minus ATL).', range, async (x) => ({
+    items: await api.load(x),
+  }));
+  add('athlete_profile', 'Read cycling FTP, weight, zones and local FTP settings.', {}, () =>
+    planner.profile(),
+  );
+  add(
+    'athlete_set_ftp',
+    'Set local working FTP or change reference FTP on Intervals. Optionally rescale server-created future workouts.',
+    {
+      ftp_w: z.int().positive(),
+      kind: z.enum(['work', 'reference']),
+      reschedule_future: z.boolean().default(false),
+    },
+    (x) => planner.update(x.kind, x.ftp_w, x.reschedule_future, today),
+    'write',
+  );
+  add(
+    'log_list',
+    'List MetricCore training days with gym, ride, sleep and nutrition data, newest first.',
+    {
+      from: date.optional(),
+      to: date.optional(),
+      limit: z.int().min(1).max(100).default(30),
+      offset: z.int().min(0).default(0),
+    },
+    async (x) => ({ items: await metric.list(x) }),
+  );
+  add(
+    'log_write',
+    'Merge changes into a training day. Explicit arrays replace previous arrays. Use gym_append_sets for additional sets. Optionally import a cycling activity.',
+    { date, changes: changes.default({}), ride_from_activity_id: identifier.optional() },
+    async (x) => {
+      if (!x.ride_from_activity_id && !Object.keys(x.changes).length)
+        throw new PublicError('Provide changes or an activity.');
+      const patch = x.ride_from_activity_id
+        ? {
+            ...x.changes,
+            ride: {
+              ...importedRide(await api.activity(x.ride_from_activity_id)),
+              ...x.changes.ride,
+            },
+          }
+        : x.changes;
+      return metric.write(x.date, patch);
+    },
+    'write',
+  );
+  add(
+    'gym_get',
+    'Read gym session, sets, volume and notes for one training day.',
+    { date: date.default(today) },
+    async (x) => ({ date: x.date, gym: (await metric.day(x.date))?.data.gym ?? null }),
+  );
+  add(
+    'gym_append_sets',
+    'Append new strength training sets to a day without replacing previous sets. Repeating this call adds duplicates.',
+    {
+      date: date.default(today),
+      sets: z.array(gymSet).min(1),
+      session_type: z.string().optional(),
+      done: z.boolean().default(true),
+    },
+    ({ date, ...gym }) => metric.write(date, { gym }, true),
+    'append',
+  );
+  add(
+    'weight_series',
+    'Read morning weights through the end date.',
+    {
+      end: date.default(today),
+      days: z.union([z.literal('all'), z.literal(0), z.int().min(7).max(180)]).default(30),
+    },
+    (x) => metric.weight(x.end, x.days),
+  );
+  add('nutrition_summary', 'Read daily nutrition and seven-day averages.', { date }, (x) =>
+    metric.nutrition(x.date),
+  );
+  add(
+    'body_measurements',
+    'Read one measurement date or recent body measurements.',
+    { date: date.optional() },
+    (x) => metric.measurements(x.date),
+  );
+  add(
+    'coach_dashboard',
+    'Read training goals, phase and the FTP target.',
+    { date: date.default(today) },
+    async (x) => {
+      const dashboard = await metric.dashboard(x.date);
+      return {
+        ...dashboard,
+        ftp_target: z.object({ ftp_target: z.number().nullable() }).parse(dashboard.snapshot)
+          .ftp_target,
+      };
+    },
+  );
+  if (c.ZWIFT_UNOFFICIAL)
+    add('events_search', 'Search Zwift events (not implemented).', {}, async () => ({
+      items: await zwift.search(),
+    }));
+  if (c.STRAVA_ENABLED)
+    add('strava_search', 'Search Strava activities (not implemented).', {}, async () => ({
+      items: await strava.search(),
+    }));
+}

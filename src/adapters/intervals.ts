@@ -165,7 +165,7 @@ export class Intervals {
         date: id,
         ctl,
         atl,
-        form: ctl != null && atl != null ? ctl - atl : null,
+        form: typeof ctl === 'number' && typeof atl === 'number' ? ctl - atl : null,
       }));
   }
   async profile() {
@@ -193,7 +193,7 @@ export class Intervals {
       average_watts: watts,
       NP_W: a?.icu_weighted_avg_watts ?? l?.weighted_average_watts ?? null,
       avg_HR: hr,
-      watts_per_bpm: hr && watts != null ? watts / hr : null,
+      watts_per_bpm: hr && typeof watts === 'number' ? watts / hr : null,
       decoupling_pct: a?.decoupling ?? l?.decoupling ?? null,
     };
   }
@@ -204,10 +204,13 @@ export function importedRide(a: z.infer<typeof activity>) {
   // MetricCore names this HF_drift_pct. See docs/ASSUMPTIONS.md.
   return {
     done: true,
-    ...(duration != null && { duration_min: Math.round(duration / 60) }),
-    ...(a.icu_weighted_avg_watts != null && { NP_W: a.icu_weighted_avg_watts }),
-    ...(a.average_heartrate != null && { avg_HR: a.average_heartrate }),
-    ...(a.decoupling != null && { HR_drift_pct: a.decoupling, HF_drift_pct: a.decoupling }),
+    ...(typeof duration === 'number' && { duration_min: Math.round(duration / 60) }),
+    ...(typeof a.icu_weighted_avg_watts === 'number' && { NP_W: a.icu_weighted_avg_watts }),
+    ...(typeof a.average_heartrate === 'number' && { avg_HR: a.average_heartrate }),
+    ...(typeof a.decoupling === 'number' && {
+      HR_drift_pct: a.decoupling,
+      HF_drift_pct: a.decoupling,
+    }),
     ...(a.name && { notes: a.name }),
   };
 }
