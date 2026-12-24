@@ -113,7 +113,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     'Validate a cycling workout in FTP fractions (no heart-rate targets), calculate duration, IF and TSS, and generate downloadable ZWO XML.',
     workout.shape,
     (x) => planner.build(workout.parse(x)),
-    'local',
+    'write',
   );
   add(
     'workout_schedule',
@@ -125,15 +125,11 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
       target: z.enum(['intervals', 'local']).default('intervals'),
       rescale: z.boolean().default(true),
     },
-    (x) => {
+    async (x) => {
       if (!!x.workout === !!x.workout_id)
         throw new PublicError('Supply exactly one workout or workout_id.');
-      return planner.schedule(
-        x.workout ?? planner.read(x.workout_id!).original,
-        x.date,
-        x.target,
-        x.rescale,
-      );
+      const original = x.workout ?? (await planner.read(x.workout_id!)).original;
+      return planner.schedule(original, x.date, x.target, x.rescale);
     },
     'write',
   );
@@ -194,8 +190,11 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   add('training_load', 'Read daily CTL, ATL and form (CTL minus ATL).', range, async (x) => ({
     items: await api.load(x),
   }));
-  add('athlete_profile', 'Read cycling FTP, weight, zones and local FTP settings.', {}, () =>
-    planner.profile(),
+  add(
+    'athlete_profile',
+    'Read cycling FTP, weight, zones and per-user working FTP settings.',
+    {},
+    () => planner.profile(),
   );
   add(
     'athlete_set_ftp',

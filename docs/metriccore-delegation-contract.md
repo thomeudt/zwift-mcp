@@ -1,0 +1,196 @@
+# MetricCore delegation contract required by MCP
+
+This documents the MetricCore API contract implemented by the local
+`repify` and `zwift-mcp` changes. It is not evidence that a production
+MetricCore deployment is configured or has been verified. Do not enable the
+flow in production until its resource, scopes, routes, and response shapes have
+been verified in the target deployment.
+
+## OIDC resource access
+
+Register MetricCore as an API resource in the OIDC provider. Its exact resource
+identifier must equal `METRICCORE_RESOURCE_URI` (default
+`https://metriccore.cloudfleet.de/api`). The provider's discovery document must
+advertise an HTTPS authorization endpoint, token endpoint, and `jwks_uri`, with
+an `issuer` exactly equal to `OIDC_ISSUER`.
+
+The MCP authorization-code request uses PKCE S256 and includes:
+
+- `scope=openid offline_access groups` plus the configured `METRICCORE_SCOPES`
+  (default `metriccore:read metriccore:write intervals:read intervals:write`);
+- `resource=<METRICCORE_RESOURCE_URI>` per RFC 8707;
+- a one-time `state` and `nonce`.
+
+The permission split is `metriccore:read` for MetricCore reads,
+`metriccore:write` for actuals/plans/Planner writes, `intervals:read` for
+Intervals profile/event/activity reads, and `intervals:write` for workout
+schedule/delete and FTP changes. MetricCore must enforce the corresponding
+scope on each route; do not treat the mere presence of a valid bearer token as
+permission for every method.
+
+The token and refresh-token requests repeat the same resource. The OIDC ID token
+is validated for exact issuer, client audience, expiry, issued-at, subject,
+and nonce (authorization-code response). Email is optional and is not an
+authorization condition in OIDC mode. MCP preserves the exact upstream issuer
+and subject separately and derives its internal account key from that pair.
+The ID token is used only to establish the MCP account. The separate OIDC
+access token is sent to MetricCore as a bearer token. MCP never uses an ID token
+as an API bearer and never sends an identity or user-id header.
+For OIDC authorization-code and refresh responses, `scope` must be present and
+explicitly include `groups` and every configured `METRICCORE_SCOPES` value. An
+omitted or partial grant is rejected before caching the access token or
+persisting a refresh token. Extra granted scopes are ignored; MetricCore still
+enforces the minimum required scope on each operation.
+
+MetricCore must validate the incoming access token's signature against the
+configured OIDC issuer's JWKS, issuer, exact MetricCore resource audience,
+expiry, and scopes, and require a signed group claim matching MetricCore's
+invite-only group allowlist. Resolve the MetricCore account from the trusted
+external `(iss, sub)` pair; do not accept user identity from request headers or body.
+Every operation below must be scoped to that resolved account. Do not accept
+provider tokens for another resource or fall back to a service-wide identity.
+
+MCP caches the MetricCore-audience access token in process memory until shortly
+before expiry. It stores only the refresh token persistently, encrypted with
+`TOKEN_ENC_KEY`, and refreshes it with the same resource and scopes. Neither
+token is returned to MCP tools or written to application logs. The MCP's own
+OAuth transport token remains separately audience-bound to `<BASE>/mcp`.
+
+Google remains available as a transitional login option, but Google does not
+issue access tokens for this MetricCore resource. That configuration can
+authenticate an MCP connector but fails closed on MetricCore API operations.
+Only that transitional Google mode requires `ALLOWED_EMAILS`. No ID-token
+forwarding or signed-assertion fallback is implemented.
+
+The MetricCore routes and scope checks in this contract are implemented in the
+local backend. The MCP delegates to those routes and does not use a global
+Intervals identity or credential. Production compatibility and end-to-end
+behavior remain unverified until deployed and tested with the configured OIDC
+provider, MCP client, and at least two independent users.
+
+## Intervals configuration and proxy
+
+Intervals credentials and athlete selection belong to the authenticated
+MetricCore account. Keep the API key in MetricCore's per-user secret storage.
+MCP configuration must not contain a global Intervals key, athlete ID, or
+fallback. MetricCore proxy handlers must use the linked user's credentials,
+enforce ownership for each operation, and never return credentials in response
+bodies or errors.
+
+Before each proxy operation MCP calls:
+
+```http
+GET /api/integrations/intervals/config
+Authorization: Bearer <MetricCore-resource access token>
+```
+
+Return a sanitized object `{ "connected": true }`; `athlete_id` and
+`workout_type` may be included for backend diagnostics/configuration, but MCP
+does not expose them. A disconnected account returns
+`{ "connected": false }`, which MCP converts to a safe public error. Do not
+include API keys or other secrets in this response; MCP rejects unexpected
+fields.
+
+The proxy operations called after the config check are:
+
+- `GET /api/integrations/intervals/profile` returns `{ "profile": Profile }`.
+  `Profile` contains `id`, positive `ftp`, nullable `weight`, and optional
+  `indoor_ftp`, `power_zones`, `power_zone_names`, and `hr_zones`.
+- `GET /api/integrations/intervals/events?from=DATE&to=DATE` returns
+  `{ "items": Event[] }`.
+- `POST /api/integrations/intervals/events` accepts
+  `{ "uid": string, "date": "YYYY-MM-DD", "name": string, "zwo_xml": string }`
+  and returns `{ "id": number }`. MetricCore selects the event type from the
+  authenticated user's Intervals configuration.
+- `GET /api/integrations/intervals/events/{id}` returns `{ "event": Event }`.
+- `DELETE /api/integrations/intervals/events/{id}` returns
+  `{ "deleted": true }`.
+- `GET /api/integrations/intervals/activities?from=DATE&to=DATE[&type=TYPE]`
+  returns `{ "items": Activity[] }`.
+- `GET /api/integrations/intervals/activities/{id}` returns
+  `{ "activity": Activity }`.
+- `GET /api/integrations/intervals/activities/{id}/laps` returns
+  `{ "items": Lap[] }`.
+- `GET /api/integrations/intervals/activities/{id}/streams?types=CSV&stride=N`
+  returns `{ "items": [{ "type": string, "data": number[] }] }`. Null samples
+  are allowed in `data`.
+- `GET /api/integrations/intervals/training-load?from=DATE&to=DATE` returns
+  `{ "items": [{ "id": "YYYY-MM-DD", "ctl": number|null, "atl": number|null }] }`.
+- `PUT /api/integrations/intervals/profile/ftp` accepts `{ "ftp": number }`
+  and returns `{ "updated": true }`.
+
+`Event`, `Activity`, `Profile`, and `Lap` fields are the normalized Intervals
+fields validated by `src/adapters/intervals.ts`; extra backend fields are
+ignored by MCP.
+
+All routes return JSON objects, including successful deletes. Errors must not
+include credentials. `404` for an unlinked integration should not silently
+select a global account.
+
+## Planner record system of record
+
+Planner FTP settings, generated workout documents, and scheduled-workout
+metadata are persisted in MetricCore rather than MCP SQLite. The expected
+routes are:
+
+- `GET /api/planner/ftp` returns positive `reference_ftp` and `working_ftp`
+  values, or `null` for either value before initialization.
+- `PUT /api/planner/ftp` accepts both positive FTP values and returns the saved
+  values.
+- `PUT /api/planner/workouts/{workout_id}` accepts
+  `{ "workout_id": string, "original": Workout, "xml": string }` and returns
+  `{ "workout_id": string }`.
+- `GET /api/planner/workouts/{workout_id}` returns that same workout object.
+- `GET /api/planner/scheduled-workouts?from=DATE&to=DATE` returns
+  `{ "items": [{ "uid": string, "date": "YYYY-MM-DD", "workout_id": string, "event_id": number }] }`.
+- `PUT /api/planner/scheduled-workouts/{uid}` accepts that schedule record and
+  returns `{ "saved": true }`.
+- `DELETE /api/planner/scheduled-workouts/{event_id}` returns
+  `{ "deleted": true }`.
+
+These routes are implemented as account-scoped operations; MetricCore derives
+the account from the validated resource token, not request-supplied user IDs.
+MCP workout IDs and UIDs are stable, opaque identifiers and are not global
+cross-user capabilities.
+
+No migration has been run against a persistent SQLite database. Legacy
+`ftp`, `plans`, and `workout:*` rows are left untouched and are no longer read
+or written by MCP. Do not automatically import them: any future migration
+should export from a disposable copy, verify ownership and payloads, and be
+tested against a temporary database before production rollout.
+
+An automatic import is not safe with the identity data available to this MCP.
+Legacy row namespaces are keyed by the old provider-specific `sub`; the new
+key is derived from the exact OIDC `(iss, sub)` pair. There is no reliable,
+general mapping from old Google subjects to Pocket ID subjects, and a guessed
+mapping could attach FTP settings, workouts, or future schedule metadata to the
+wrong person. Existing workout rows may also reference historical Intervals
+event IDs that cannot be proven to belong to the newly linked account.
+
+If legacy data must be retained, use a separately approved, per-account
+migration: back up the database consistently (including WAL), restore a copy
+into an isolated temporary environment, produce a read-only inventory of row
+counts and record identifiers, and have an authenticated administrator
+explicitly verify the old identity-to-new `(iss, sub)` mapping and Intervals
+ownership. Export only that account's `ftp`, `plans`, and `workout:<old-sub>`
+records; validate each payload and schedule reference; import via the
+account-scoped MetricCore APIs with idempotency keys; then compare counts and
+content hashes and exercise rollback on the temporary environment. Keep the
+original backup unchanged until each owner verifies the migrated records.
+Without that explicit identity/ownership verification and a tested import
+contract, leave the records untouched and do not import them.
+
+## Verification gates
+
+Before enabling this flow in production:
+
+1. Register the exact MetricCore resource URI and named scopes at the OIDC
+   provider, and verify resource-bound access tokens and refresh behavior.
+2. Deploy and test the implemented MetricCore signature/issuer/audience/expiry/
+   scope validation and `(iss, sub)` account resolution.
+3. Contract-test the implemented Intervals proxy and planner endpoints above.
+   Verify per-user secret isolation, redaction, disconnected-account handling,
+   and writes against a disposable MetricCore environment.
+4. Configure `AUTH_PROVIDER=oidc`, check the MCP OAuth metadata and redirect
+   registration, and test end-to-end before retiring the transitional Google
+   option.

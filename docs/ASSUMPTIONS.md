@@ -3,27 +3,44 @@
 ## Betrieb und Authentifizierung
 
 - Eine Instanz mit SQLite und einem vorgeschalteten vertrauenswürdigen Proxy.
-  Der MCP-Transport ist zustandslos. OAuth-Codes, Registrierungen, verschlüsselte
-  Google-Refresh-Tokens, FTP und Workouts bleiben in SQLite. Google-ID-Tokens liegen
-  nur im Speicher. Die übrigen Trainingsdaten in SQLite sind nicht separat verschlüsselt.
-- Ein intervals.icu-Schlüssel repräsentiert genau einen Athleten. Die erste zugelassene
-  Google-Identität, die darauf zugreift, erhält die Bindung. Für weitere Athleten
-  braucht es eine eigene Zuordnung von Zugangsdaten. MetricCore erhält jeweils das
-  verifizierte ID-Token der anfragenden Person.
+  Der MCP-Transport ist zustandslos. OAuth-Codes, Registrierungen und
+  verschlüsselte OIDC-Refresh-Tokens bleiben in SQLite. OIDC-Access-Tokens liegen
+  nur bis zum Ablauf im Prozessspeicher. ID-Tokens werden ausschließlich zur
+  Identitätsprüfung genutzt und nie an MetricCore als API-Bearer gesendet.
+- Nutzer werden beim MCP anhand des OIDC-Ausstellers und Subjects getrennt.
+  MetricCore erhält den nutzerdelegierten Access-Token für seine registrierte
+  Resource-URI und muss (iss, sub), Audience, Ablaufzeit und Scopes selbst
+  validieren sowie den signierten Gruppen-Claim gegen seine Invite-Allowlist
+  prüfen. MCP verwendet in OIDC-Mode keine E-Mail-Allowlist; E-Mail ist optional
+  und dient nicht zur Autorisierung. MCP sendet keine User-ID-Header.
+- MetricCore ist System of Record für Intervals-Verbindung, Planner-FTP,
+  Workout-Dokumente und Schedule-Metadaten. Intervals-Schlüssel verbleiben im
+  per-user Secret Store des Backends. MCP hat weder globale Intervals-Zugangsdaten
+  noch einen globalen Fallback. Bestehende Planner-Datensätze in einer älteren
+  lokalen SQLite-Datei werden nicht importiert, geändert oder gelöscht; es wurde
+  keine persistente Datenbankmigration ausgeführt.
+- Upstream-OIDC-Metadaten werden vom konfigurierten HTTPS-Issuer geladen und
+  Issuer/Endpunkte/JWKS streng validiert. Der Authorization-Code-Flow verwendet
+  PKCE S256, state, nonce, einen Secure-Browser-Cookie, ID-Token-Prüfung und
+  eine Account-Allowlist. Der Access-Token wird mit `resource` und konfigurierten
+  API-Scopes angefordert und ausschließlich an MetricCore gesendet.
+- Google bleibt vorübergehend als `AUTH_PROVIDER=google` auswählbar. Google kann
+  keinen MetricCore-Resource-Token ausstellen; MetricCore-Aufrufe werden deshalb
+  geschlossen abgewiesen. Die Aktivierung von Google erzeugt keinen unsignierten
+  oder globalen Delegations-Fallback.
 - CIMD verwendet öffentliche HTTPS-Ziele am Standardport mit Dokumentpfad, ohne
   Weiterleitungen. Die Adressprüfung erfolgt beim Verbindungsaufbau. Der Cache gilt
   fünf Minuten. Der Server unterstützt öffentliche Clients und statische Clients mit
-  `client_secret_post`. Die Google-Anmeldung setzt ein Secure-Cookie voraus.
-- Die Antwort von `/authorize` übernimmt den Client-State. Ein eigener Google-State
-  mit Browserbindung läuft nach zehn Minuten ab. OAuth-Codes gelten 60 Sekunden.
-  Die Token-Anfrage darf den bereits gebundenen Ressourcenwert weglassen.
-- [Google dokumentiert eine Ausnahme](https://developers.google.com/identity/protocols/oauth2#expiration)
-  von der Sieben-Tage-Regel für die hier verwendeten Basis-Scopes.
+  `client_secret_post`. `/authorize` gibt den Client-State unverändert zurück.
+  MCP-interne State/Nonce-Werte und Browserbindung laufen nach zehn Minuten ab;
+  OAuth-Codes gelten 60 Sekunden. Token-Anfragen dürfen die bereits gebundene
+  Resource-URI weglassen.
 
 ## Workouts und Fahrten
 
-- Initialisierung der beiden FTP-Werte beim ersten Profil- oder Skalierungsbedarf
-  pro Konto. Die Rad-Sporteinstellung `Ride.ftp` ist maßgeblich. Eine separate
+- Initialisierung der beiden per-user FTP-Werte beim ersten Profil- oder
+  Skalierungsbedarf erfolgt über MetricCore. Die Rad-Sporteinstellung `Ride.ftp`
+  aus dem MetricCore-Intervals-Proxy ist maßgeblich. Eine separate
   Indoor-FTP bleibt unverändert. Die Zonengrenzen gelten als Prozent der FTP.
 - Rampen enthalten beide Endpunkte. Bei einer Sekunde zählt der Anfangswert.
   Freie Abschnitte zählen zur Dauer und mangels Zielwert mit null Leistung zur
@@ -36,6 +53,11 @@
   Leistung, Durchschnittspuls und Entkopplung. Der Vergleich nutzt Watt pro bpm.
   Fehlende Kennzahlen bleiben leer. `stride` wählt jede n-te Probe ohne Mittelung.
   Importierte Minuten sind gerundete Bewegungszeit, ersatzweise verstrichene Zeit.
+- Die MCP-seitigen Abhängigkeiten für delegierte Authentifizierung, per-user
+  Intervals-Proxy und Planner-Datensätze stehen in
+  [MetricCore delegation requirements](metriccore-delegation-contract.md).
+  Diese Backend-Routen und Scope-Namen sind vorgeschlagene Vertragsabhängigkeiten,
+  keine Behauptung, dass ein Backend-Deployment sie bereits unterstützt.
 
 ## MetricCore und Gym
 

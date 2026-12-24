@@ -12,7 +12,7 @@ import { redirects, type Config } from '../config.js';
 import { hash, random, type Store } from '../store/db.js';
 import { allowed, cimd } from './cimd.js';
 import type { Logger } from 'pino';
-import { GoogleFailure, type Google, type Identity } from './google.js';
+import { OIDC, type Identity } from './oidc.js';
 
 declare module 'express-serve-static-core' {
   interface Request {
@@ -32,7 +32,7 @@ const request = z.object({
 });
 type Grant = { user: Identity; client_id: string; family: string };
 type Authorization = z.infer<typeof request>;
-type Pending = { auth: Authorization; verifier: string; browser: string };
+type Pending = { auth: Authorization; verifier: string; browser: string; nonce: string };
 const lifetime = 30 * 86400;
 export const pkce = (verifier: string, challenge: string) =>
   /^[a-zA-Z0-9._~-]{43,128}$/.test(verifier) && hash(verifier) === challenge;
@@ -41,7 +41,7 @@ export function oauth(
   app: Express,
   c: Config,
   store: Store,
-  google: Google,
+  provider: OIDC,
   logger: Logger,
 ): RequestHandler {
   const base = c.PUBLIC_BASE_URL,
@@ -108,8 +108,9 @@ export function oauth(
       if (!uris?.includes(uri)) throw Error();
       const state = random(),
         verifier = random(),
+        nonce = random(),
         browser = random();
-      store.put('pending', hash(state), { auth, verifier, browser: hash(browser) }, 600);
+      store.put('pending', hash(state), { auth, verifier, nonce, browser: hash(browser) }, 600);
       res.cookie('__Host-oauth-' + state, browser, {
         httpOnly: true,
         secure: true,
@@ -118,25 +119,18 @@ export function oauth(
         maxAge: 600000,
       });
       res.redirect(
-        'https://accounts.google.com/o/oauth2/v2/auth?' +
-          new URLSearchParams({
-            response_type: 'code',
-            client_id: c.GOOGLE_CLIENT_ID,
-            redirect_uri: google.callback,
-            scope: 'openid email profile',
-            access_type: 'offline',
-            prompt: 'consent',
-            state,
-            code_challenge: hash(verifier),
-            code_challenge_method: 'S256',
-          }),
+        await provider.authorizationUrl({
+          state,
+          nonce,
+          challenge: hash(verifier),
+        }),
       );
     } catch {
       res.status(400).json({ error: 'invalid_request' });
     }
   });
-  app.get('/oauth/google/callback', async (req, res) => {
-    let stage = req.query.error ? 'google_denied' : 'callback_parameters';
+  const callback: RequestHandler = async (req, res) => {
+    let stage = req.query.error ? 'provider_denied' : 'callback_parameters';
     try {
       const { state, code } = z
         .object({ state: z.string().regex(/^[\w-]{43}$/), code: z.string().min(1) })
@@ -152,14 +146,17 @@ export function oauth(
       stage = 'browser_cookie';
       if (!cookie || hash(cookie) !== pending.browser) throw Error();
       res.clearCookie(name, { secure: true, path: '/' });
-      const { auth, verifier } = pending;
-      stage = 'google_exchange';
-      const user = await google.exchange({
-        grant_type: 'authorization_code',
-        code,
-        code_verifier: verifier,
-        redirect_uri: google.callback,
-      });
+      const { auth, verifier, nonce } = pending;
+      stage = 'provider_exchange';
+      const user = await provider.exchange(
+        {
+          grant_type: 'authorization_code',
+          code,
+          code_verifier: verifier,
+          redirect_uri: provider.callback,
+        },
+        nonce,
+      );
       stage = 'issue_code';
       const ticket = random();
       store.put('codes', hash(ticket), { auth, user }, 60);
@@ -168,15 +165,13 @@ export function oauth(
       redirect.searchParams.set('iss', base);
       if (auth.state !== undefined) redirect.searchParams.set('state', auth.state);
       res.redirect(redirect.href);
-    } catch (error) {
+    } catch {
       // Only fixed reason codes may cross the logging boundary.
-      logger.warn(
-        { reason: error instanceof GoogleFailure ? error.reason : stage },
-        'Google callback rejected',
-      );
+      logger.warn({ reason: stage }, 'OIDC callback rejected');
       res.status(403).json({ error: 'access_denied' });
     }
-  });
+  };
+  app.get(new URL(provider.callback).pathname, callback);
   const rotate = store.db.transaction(
     (id: string, input: Record<string, string>): Grant | undefined => {
       let grant: Grant;
@@ -205,7 +200,8 @@ export function oauth(
         }
         grant = old;
       } else return;
-      if (!c.ALLOWED_EMAILS.includes(grant.user.email)) return;
+      if (c.AUTH_PROVIDER === 'google' && !c.ALLOWED_EMAILS?.includes(grant.user.email ?? ''))
+        return;
       return grant;
     },
   );
@@ -272,11 +268,23 @@ export function oauth(
         typ: 'at+jwt',
         requiredClaims: ['exp'],
       });
-      const { sub, email, sid } = z
-        .object({ sub: z.string(), email: z.email(), scope: z.literal('mcp'), sid: z.string() })
+      const { sub, issuer, providerSub, email, sid } = z
+        .object({
+          sub: z.string(),
+          issuer: z.url(),
+          providerSub: z.string().min(1),
+          email: z.email().optional(),
+          scope: z.literal('mcp'),
+          sid: z.string(),
+        })
         .parse(payload);
-      if (!c.ALLOWED_EMAILS.includes(email) || !store.get('active', sid)) throw Error();
-      req.user = { sub, email };
+      if (
+        sub !== Buffer.from(issuer + '\0' + providerSub).toString('base64url') ||
+        (c.AUTH_PROVIDER === 'google' && !c.ALLOWED_EMAILS?.includes(email ?? '')) ||
+        !store.get('active', sid)
+      )
+        throw Error();
+      req.user = { sub, issuer, providerSub, ...(email && { email }) };
     } catch {
       return res
         .set('WWW-Authenticate', 'Bearer resource_metadata="' + metadata + '"')

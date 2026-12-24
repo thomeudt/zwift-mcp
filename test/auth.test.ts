@@ -1,11 +1,53 @@
 import { it, expect, vi } from 'vitest';
 import nock from 'nock';
 import { generateKeyPair, SignJWT, createLocalJWKSet, exportJWK } from 'jose';
-import { Google } from '../src/auth/google.js';
+import { OIDC } from '../src/auth/oidc.js';
 import { pkce } from '../src/auth/oauth.js';
 import { cimd, allowed, metadata, publicIP } from '../src/auth/cimd.js';
+import { configuration } from '../src/config.js';
 import { Store, hash, now, random } from '../src/store/db.js';
 import { config } from './config.js';
+
+const discovery = {
+  issuer: config.OIDC_ISSUER,
+  authorization_endpoint: config.OIDC_ISSUER + '/authorize',
+  token_endpoint: config.OIDC_ISSUER + '/token',
+  jwks_uri: config.OIDC_ISSUER + '/jwks',
+  response_types_supported: ['code'],
+  code_challenge_methods_supported: ['S256'],
+  token_endpoint_auth_methods_supported: ['client_secret_post'],
+  grant_types_supported: ['authorization_code', 'refresh_token'],
+  id_token_signing_alg_values_supported: ['RS256'],
+};
+const scope = ['groups', ...config.METRICCORE_SCOPES].join(' ');
+const resource = config.METRICCORE_RESOURCE_URI ?? config.METRICCORE_BASE_URL + '/api';
+
+it('allows OIDC configuration without an email allowlist but retains it for Google', () => {
+  const shared = {
+    PUBLIC_BASE_URL: config.PUBLIC_BASE_URL,
+    DB_PATH: ':memory:',
+    TOKEN_ENC_KEY: Buffer.alloc(32, 1).toString('base64'),
+  };
+  expect(
+    configuration.safeParse({
+      ...shared,
+      AUTH_PROVIDER: 'oidc',
+      OIDC_ISSUER: config.OIDC_ISSUER,
+      OIDC_CLIENT_ID: config.OIDC_CLIENT_ID,
+      OIDC_CLIENT_SECRET: config.OIDC_CLIENT_SECRET,
+      ALLOWED_EMAILS: '',
+    }).success,
+  ).toBe(true);
+  expect(
+    configuration.safeParse({
+      ...shared,
+      AUTH_PROVIDER: 'google',
+      GOOGLE_CLIENT_ID: 'legacy-client',
+      GOOGLE_CLIENT_SECRET: 'legacy-secret',
+      ALLOWED_EMAILS: '',
+    }).success,
+  ).toBe(false);
+});
 
 it('requires valid S256 and exact callback hosts', () => {
   const v = random();
@@ -21,6 +63,7 @@ it('requires valid S256 and exact callback hosts', () => {
   ])
     expect(allowed(uri, config)).toBe(false);
 });
+
 it('blocks non-public CIMD addresses and mismatched metadata', async () => {
   const store = new Store(config);
   for (const ip of [
@@ -49,45 +92,289 @@ it('blocks non-public CIMD addresses and mismatched metadata', async () => {
   expect(() => metadata(id, { client_id: id })).toThrow();
   store.db.close();
 });
-it('verifies, caches, renews and encrypts Google credentials', async () => {
+
+it('rejects mismatched issuers, insecure endpoints, and providers without S256 PKCE', async () => {
+  const cases = [
+    { issuer: 'https://other.example.org' },
+    { authorization_endpoint: 'http://id.example.org/authorize' },
+    { code_challenge_methods_supported: ['plain'] },
+  ];
+  for (const [index, change] of cases.entries()) {
+    const issuer = `https://id${index}.example.org`;
+    const store = new Store(config);
+    const oidc = new OIDC({ ...config, OIDC_ISSUER: issuer }, store);
+    nock(issuer)
+      .get('/.well-known/openid-configuration')
+      .reply(200, {
+        ...discovery,
+        issuer,
+        authorization_endpoint: issuer + '/authorize',
+        token_endpoint: issuer + '/token',
+        jwks_uri: issuer + '/jwks',
+        ...change,
+      });
+    await expect(
+      oidc.authorizationUrl({ state: random(), nonce: random(), challenge: hash(random()) }),
+    ).rejects.toThrow();
+    store.db.close();
+  }
+});
+
+it('validates OIDC state nonce, issuer, audience and scopes; requests MetricCore resource access', async () => {
   const store = new Store(config);
   const { privateKey, publicKey } = await generateKeyPair('RS256');
-  const google = new Google(
-    config,
-    store,
-    createLocalJWKSet({ keys: [await exportJWK(publicKey)] }),
+  const oidc = new OIDC(config, store, createLocalJWKSet({ keys: [await exportJWK(publicKey)] }));
+  nock(config.OIDC_ISSUER!).get('/.well-known/openid-configuration').reply(200, discovery);
+  const nonce = random();
+  const authorization = new URL(
+    await oidc.authorizationUrl({ state: random(), nonce, challenge: hash(random()) }),
   );
-  const token = (exp: number, email = 'test@example.org') =>
-    new SignJWT({ email, email_verified: true })
-      .setSubject('1')
-      .setAudience(config.GOOGLE_CLIENT_ID)
-      .setIssuer('https://accounts.google.com')
-      .setExpirationTime(exp)
+  expect(authorization.origin + authorization.pathname).toBe(discovery.authorization_endpoint);
+  expect(authorization.searchParams.get('resource')).toBe(resource);
+  expect(authorization.searchParams.get('scope')?.split(' ')).toEqual(
+    expect.arrayContaining(['openid', 'offline_access', 'groups', ...config.METRICCORE_SCOPES]),
+  );
+  const idToken = (
+    email?: string,
+    tokenNonce = nonce,
+    audience = config.OIDC_CLIENT_ID!,
+    providerSub = 'oidc-subject',
+  ) =>
+    new SignJWT({ ...(email && { email, email_verified: true }), nonce: tokenNonce })
+      .setSubject(providerSub)
+      .setAudience(audience)
+      .setIssuer(config.OIDC_ISSUER!)
+      .setIssuedAt()
+      .setExpirationTime(now() + 3600)
       .setProtectedHeader({ alg: 'RS256' })
       .sign(privateKey);
-  const api = nock('https://oauth2.googleapis.com');
-  api.post('/token').reply(200, {
-    refresh_token: 'private-refresh',
-    id_token: await token(now() + 3600, 'other@example.org'),
+  const endpoint = nock(config.OIDC_ISSUER!)
+    .post('/token')
+    .reply(200, {
+      access_token: 'wrong-nonce-access',
+      refresh_token: 'wrong-nonce-refresh',
+      id_token: await idToken('test@example.org', 'not-the-nonce'),
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope,
+    })
+    .post('/token')
+    .reply(200, {
+      access_token: 'wrong-audience-access',
+      refresh_token: 'wrong-audience-refresh',
+      id_token: await idToken('test@example.org', nonce, 'another-client'),
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope,
+    })
+    .post('/token')
+    .reply(200, {
+      access_token: 'metriccore-audience-access',
+      refresh_token: 'encrypted-refresh',
+      id_token: await idToken(
+        'someone@example.org',
+        nonce,
+        config.OIDC_CLIENT_ID!,
+        'other-subject',
+      ),
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope,
+    });
+  const missingScope = nock(config.OIDC_ISSUER!)
+    .post('/token')
+    .reply(200, {
+      access_token: 'missing-scope-access',
+      refresh_token: 'missing-scope-refresh',
+      id_token: await idToken(),
+      token_type: 'Bearer',
+      expires_in: 3600,
+    });
+  const partialScope = nock(config.OIDC_ISSUER!)
+    .post('/token')
+    .reply(200, {
+      access_token: 'partial-scope-access',
+      refresh_token: 'partial-scope-refresh',
+      id_token: await idToken(),
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: ['groups', ...config.METRICCORE_SCOPES.slice(0, -1)].join(' '),
+    });
+  const verifier = random();
+  const tokenRequest = nock(config.OIDC_ISSUER!)
+    .post('/token', (body) => {
+      const request = new URLSearchParams(body as string);
+      return request.get('code') === 'good' && request.get('resource') === resource;
+    })
+    .reply(200, {
+      access_token: 'metriccore-access-v1',
+      refresh_token: 'encrypted-refresh',
+      id_token: await idToken(),
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope,
+    });
+  await expect(
+    oidc.exchange({ grant_type: 'authorization_code', code: 'wrong-nonce' }, nonce),
+  ).rejects.toThrow('claims are invalid');
+  await expect(
+    oidc.exchange({ grant_type: 'authorization_code', code: 'wrong-audience' }, nonce),
+  ).rejects.toThrow('ID token verification failed');
+  const userWithoutEmail = await oidc.exchange(
+    { grant_type: 'authorization_code', code: 'bad' },
+    nonce,
+  );
+  expect(userWithoutEmail.email).toBe('someone@example.org');
+  await expect(
+    oidc.exchange({ grant_type: 'authorization_code', code: 'missing-scope' }, nonce),
+  ).rejects.toThrow('did not grant the required MetricCore scopes');
+  await expect(
+    oidc.exchange({ grant_type: 'authorization_code', code: 'partial-scope' }, nonce),
+  ).rejects.toThrow('did not grant the required MetricCore scopes');
+  const user = await oidc.exchange(
+    { grant_type: 'authorization_code', code: 'good', code_verifier: verifier },
+    nonce,
+  );
+  expect(user.sub).not.toBe('oidc-subject');
+  expect(user.issuer).toBe(config.OIDC_ISSUER);
+  expect(user.providerSub).toBe('oidc-subject');
+  expect(user.email).toBeUndefined();
+  expect(store.get<string>('oidc-refresh', user.sub)).not.toContain('encrypted-refresh');
+  expect(store.get('oidc-identity', user.sub)).toMatchObject({
+    issuer: config.OIDC_ISSUER,
+    providerSub: 'oidc-subject',
   });
-  await expect(google.exchange({})).rejects.toMatchObject({ reason: 'email_not_allowed' });
-  expect(store.get('google', '1')).toBeUndefined();
-  const first = await token(now() + 3600),
-    second = await token(now() + 7200);
-  api.post('/token').reply(200, { refresh_token: 'private-refresh', id_token: first });
-  await google.exchange({});
-  expect(store.get<string>('google', '1')).not.toContain('private-refresh');
-  expect(await google.getMetricCoreIdToken('1')).toBe(first);
+  expect(await oidc.getMetricCoreAccessToken(userWithoutEmail.sub)).toBe(
+    'metriccore-audience-access',
+  );
+  expect(await oidc.getMetricCoreAccessToken(user.sub)).toBe('metriccore-access-v1');
+  expect(endpoint.isDone()).toBe(true);
+  expect(missingScope.isDone()).toBe(true);
+  expect(partialScope.isDone()).toBe(true);
+  expect(tokenRequest.isDone()).toBe(true);
+  expect(store.get('oidc-refresh', user.sub)).toBeDefined();
+  store.db.close();
+});
+
+it('refreshes only the MetricCore access token and clears expired upstream authorization', async () => {
+  const store = new Store(config);
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const oidc = new OIDC(config, store, createLocalJWKSet({ keys: [await exportJWK(publicKey)] }));
+  nock(config.OIDC_ISSUER!).get('/.well-known/openid-configuration').reply(200, discovery);
+  const nonce = random();
+  const idToken = await new SignJWT({
+    email: 'test@example.org',
+    email_verified: true,
+    nonce,
+  })
+    .setSubject('refresh-subject')
+    .setAudience(config.OIDC_CLIENT_ID!)
+    .setIssuer(config.OIDC_ISSUER!)
+    .setIssuedAt()
+    .setExpirationTime(now() + 3600)
+    .setProtectedHeader({ alg: 'RS256' })
+    .sign(privateKey);
+  nock(config.OIDC_ISSUER!).post('/token').reply(200, {
+    access_token: 'metriccore-access-v1',
+    refresh_token: 'private-refresh',
+    id_token: idToken,
+    token_type: 'Bearer',
+    expires_in: 3600,
+    scope,
+  });
+  const user = await oidc.exchange({ grant_type: 'authorization_code', code: 'code' }, nonce);
+  expect(await oidc.getMetricCoreAccessToken(user.sub)).toBe('metriccore-access-v1');
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
     vi.setSystemTime(Date.now() + 3601000);
-    api.post('/token', /refresh_token=private-refresh/).reply(200, { id_token: second });
-    expect(await google.getMetricCoreIdToken('1')).toBe(second);
-    vi.setSystemTime(Date.now() + 3600000);
-    api.post('/token').reply(400, { error: 'invalid_grant' });
-    await expect(google.getMetricCoreIdToken('1')).rejects.toThrow('Reconnect');
+    const refreshed = nock(config.OIDC_ISSUER!)
+      .post('/token', (body) => {
+        const values = new URLSearchParams(body as string);
+        const scopes = new Set(values.get('scope')?.split(/\s+/) ?? []);
+        return (
+          values.get('refresh_token') === 'private-refresh' &&
+          values.get('resource') === resource &&
+          scopes.has('groups') &&
+          config.METRICCORE_SCOPES.every((scope) => scopes.has(scope))
+        );
+      })
+      .reply(200, {
+        access_token: 'metriccore-access-v2',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        scope,
+      });
+    expect(await oidc.getMetricCoreAccessToken(user.sub)).toBe('metriccore-access-v2');
+    expect(refreshed.isDone()).toBe(true);
+    vi.setSystemTime(Date.now() + 3601000);
+    nock(config.OIDC_ISSUER!).post('/token').reply(400, { error: 'invalid_grant' });
+    await expect(oidc.getMetricCoreAccessToken(user.sub)).rejects.toThrow('Reconnect');
+    expect(store.get('oidc-refresh', user.sub)).toBeUndefined();
   } finally {
     vi.useRealTimers();
     store.db.close();
   }
+});
+
+it('keeps transitional Google sign-in while failing closed for MetricCore API tokens', async () => {
+  const store = new Store(config);
+  const googleConfig = {
+    ...config,
+    AUTH_PROVIDER: 'google' as const,
+    GOOGLE_CLIENT_ID: 'google-client',
+    GOOGLE_CLIENT_SECRET: 'google-secret',
+    ALLOWED_EMAILS: ['test@example.org'],
+  };
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const google = new OIDC(
+    googleConfig,
+    store,
+    createLocalJWKSet({ keys: [await exportJWK(publicKey)] }),
+  );
+  nock('https://accounts.google.com')
+    .get('/.well-known/openid-configuration')
+    .reply(200, {
+      issuer: 'https://accounts.google.com',
+      authorization_endpoint: 'https://accounts.google.com/authorize',
+      token_endpoint: 'https://accounts.google.com/token',
+      jwks_uri: 'https://accounts.google.com/jwks',
+      response_types_supported: ['code'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['client_secret_post'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      id_token_signing_alg_values_supported: ['RS256'],
+    });
+  const nonce = random();
+  const authorization = new URL(
+    await google.authorizationUrl({ state: random(), nonce, challenge: hash(random()) }),
+  );
+  expect(authorization.searchParams.has('resource')).toBe(false);
+  expect(authorization.searchParams.get('redirect_uri')).toBe(
+    config.PUBLIC_BASE_URL + '/oauth/google/callback',
+  );
+  const idToken = await new SignJWT({
+    email: 'test@example.org',
+    email_verified: true,
+    nonce,
+  })
+    .setSubject('google-subject')
+    .setAudience('google-client')
+    .setIssuer('https://accounts.google.com')
+    .setIssuedAt()
+    .setExpirationTime(now() + 3600)
+    .setProtectedHeader({ alg: 'RS256' })
+    .sign(privateKey);
+  nock('https://accounts.google.com').post('/token').reply(200, {
+    access_token: 'google-api-access-not-for-metriccore',
+    id_token: idToken,
+    refresh_token: 'google-refresh',
+    token_type: 'Bearer',
+    expires_in: 3600,
+  });
+  const user = await google.exchange({ grant_type: 'authorization_code', code: 'code' }, nonce);
+  await expect(google.getMetricCoreAccessToken(user.sub)).rejects.toThrow(
+    'MetricCore audience tokens require',
+  );
+  expect(store.get('oidc-refresh', user.sub)).toBeUndefined();
+  store.db.close();
 });

@@ -89,6 +89,13 @@ export const changes = z.strictObject({
   notes: str,
 });
 type Fields = Record<string, unknown>;
+export type PlannerFtp = { reference_ftp: number | null; working_ftp: number | null };
+export type ScheduledWorkout = {
+  uid: string;
+  date: string;
+  workout_id: string;
+  event_id: number;
+};
 const record = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
 function merge(old: Fields, patch: Fields) {
   const value = { ...old },
@@ -156,6 +163,77 @@ export class MetricCore {
       throw new PublicError('Daily plans require the updated MetricCore backend.');
     if (!res.ok) throw new PublicError('MetricCore request failed (HTTP ' + res.status + ').');
     return object.parse(await res.json());
+  }
+  async intervalsConfig() {
+    const result = await this.call('integrations/intervals/config');
+    const config = z
+      .strictObject({
+        connected: z.boolean(),
+        athlete_id: z.string().optional(),
+        workout_type: z.string().optional(),
+      })
+      .parse(result);
+    if (!config.connected)
+      throw new PublicError('No Intervals account is connected to this MetricCore user.');
+    return { connected: true as const };
+  }
+  async intervalsRequest(
+    path: string,
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET',
+    params: Record<string, string> = {},
+    body?: Fields,
+  ) {
+    if (!/^[\w/-]+$/.test(path) || path.includes('..'))
+      throw new PublicError('Invalid Intervals operation.');
+    await this.intervalsConfig();
+    const query = new URLSearchParams(params);
+    const suffix = query.size ? '?' + query.toString() : '';
+    return this.call('integrations/intervals/' + path + suffix, method, body);
+  }
+  async plannerFtp() {
+    return z
+      .object({
+        reference_ftp: z.number().positive().nullable(),
+        working_ftp: z.number().positive().nullable(),
+      })
+      .parse(await this.call('planner/ftp'));
+  }
+  async savePlannerFtp(ftp: { reference_ftp: number; working_ftp: number }) {
+    return z
+      .object({ reference_ftp: z.number().positive(), working_ftp: z.number().positive() })
+      .parse(await this.call('planner/ftp', 'PUT', ftp));
+  }
+  async savePlannerWorkout(id: string, value: { original: unknown; xml: string }) {
+    const result = await this.call('planner/workouts/' + encodeURIComponent(id), 'PUT', {
+      workout_id: id,
+      ...value,
+    });
+    if (result.workout_id !== id) throw new PublicError('Unexpected saved workout identifier.');
+  }
+  async plannerWorkout(id: string) {
+    const result = await this.call('planner/workouts/' + encodeURIComponent(id));
+    if (result.workout_id !== id) throw new PublicError('Unexpected workout identifier.');
+    return { original: result.original, xml: z.string().parse(result.xml) };
+  }
+  async scheduledWorkouts(from: string, to: string) {
+    return z
+      .array(
+        z.object({
+          uid: z.string().min(1),
+          date: z.iso.date(),
+          workout_id: z.string().min(1),
+          event_id: z.int().positive(),
+        }),
+      )
+      .parse(
+        (await this.call('planner/scheduled-workouts?' + new URLSearchParams({ from, to }))).items,
+      );
+  }
+  async saveScheduledWorkout(item: ScheduledWorkout) {
+    await this.call('planner/scheduled-workouts/' + encodeURIComponent(item.uid), 'PUT', item);
+  }
+  async deleteScheduledWorkout(eventId: number) {
+    await this.call('planner/scheduled-workouts/' + eventId, 'DELETE');
   }
   weight(end: string, days: number | 'all') {
     return this.call('weight/series?end=' + end + '&days=' + days);

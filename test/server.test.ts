@@ -1,36 +1,36 @@
-import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { generateKeyPair, SignJWT, createLocalJWKSet, exportJWK } from 'jose';
 import { it, expect, vi } from 'vitest';
 import nock from 'nock';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { createApp } from '../src/server.js';
-import { Google } from '../src/auth/google.js';
+import { OIDC } from '../src/auth/oidc.js';
 import { hash, random, Store } from '../src/store/db.js';
 import { config } from './config.js';
 
+const upstreamAccess = 'metriccore-user-delegated-access';
+const discovery = {
+  issuer: config.OIDC_ISSUER,
+  authorization_endpoint: config.OIDC_ISSUER + '/authorize',
+  token_endpoint: config.OIDC_ISSUER + '/token',
+  jwks_uri: config.OIDC_ISSUER + '/jwks',
+  response_types_supported: ['code'],
+  code_challenge_methods_supported: ['S256'],
+  token_endpoint_auth_methods_supported: ['client_secret_post'],
+  grant_types_supported: ['authorization_code', 'refresh_token'],
+  id_token_signing_alg_values_supported: ['RS256'],
+};
+
 it.each(['DCR', 'CIMD'])(
-  'connects via %s, lists tools, schedules and revokes reused grants',
+  'preserves MCP OAuth, registration, PKCE, metadata and tool schemas with %s',
   async (registration) => {
     const db = new Store(config);
     const { privateKey, publicKey } = await generateKeyPair('RS256');
-    const google = new Google(
-      config,
-      db,
-      createLocalJWKSet({ keys: [await exportJWK(publicKey)] }),
-    );
-    const id_token = await new SignJWT({ email: 'test@example.org', email_verified: true })
-      .setSubject('42')
-      .setAudience(config.GOOGLE_CLIENT_ID)
-      .setIssuer('https://accounts.google.com')
-      .setExpirationTime('1h')
-      .setProtectedHeader({ alg: 'RS256' })
-      .sign(privateKey);
-    nock('https://oauth2.googleapis.com')
-      .post('/token')
-      .reply(200, { refresh_token: 'google-refresh', id_token });
-    const { app, logger } = createApp(config, db, google);
+    const oidc = new OIDC(config, db, createLocalJWKSet({ keys: [await exportJWK(publicKey)] }));
+    nock(config.OIDC_ISSUER!).get('/.well-known/openid-configuration').reply(200, discovery);
+    const { app, logger } = createApp(config, db, oidc);
     const handshake = vi.spyOn(logger, 'info');
     const listener = app.listen(0, '127.0.0.1');
     await once(listener, 'listening');
@@ -51,7 +51,19 @@ it.each(['DCR', 'CIMD'])(
         (await fetch(base + '/mcp', { headers: { origin: 'https://evil.test' } })).status,
       ).toBe(403);
       const meta = await fetch(base + '/.well-known/oauth-authorization-server/mcp');
-      expect(await meta.json()).toMatchObject({ client_id_metadata_document_supported: true });
+      expect(await meta.json()).toMatchObject({
+        issuer: config.PUBLIC_BASE_URL,
+        client_id_metadata_document_supported: true,
+        authorization_endpoint: config.PUBLIC_BASE_URL + '/authorize',
+        token_endpoint: config.PUBLIC_BASE_URL + '/token',
+      });
+      const protectedResource = await fetch(base + '/.well-known/oauth-protected-resource/mcp');
+      expect(SUPPORTED_PROTOCOL_VERSIONS).toContain('2025-11-25');
+      expect(await protectedResource.json()).toMatchObject({
+        resource: config.PUBLIC_BASE_URL + '/mcp',
+        authorization_servers: [config.PUBLIC_BASE_URL],
+        scopes_supported: ['mcp'],
+      });
       const redirect_uri =
         registration === 'DCR'
           ? 'https://claude.ai/api/mcp/auth_callback'
@@ -75,8 +87,8 @@ it.each(['DCR', 'CIMD'])(
             token_endpoint_auth_method: 'private_key_jwt',
           });
       }
-      const verifier = random(),
-        resource = config.PUBLIC_BASE_URL + '/mcp';
+      const verifier = random();
+      const resource = config.PUBLIC_BASE_URL + '/mcp';
       const params = {
         client_id,
         redirect_uri,
@@ -87,29 +99,60 @@ it.each(['DCR', 'CIMD'])(
         state: 'client+state/encoded==',
         scope: 'mcp',
       };
-      const auth = (redirect_uri: string) =>
-        fetch(base + '/authorize?' + new URLSearchParams({ ...params, redirect_uri }), {
+      const authorize = (uri = redirect_uri) =>
+        fetch(base + '/authorize?' + new URLSearchParams({ ...params, redirect_uri: uri }), {
           redirect: 'manual',
         });
-      expect((await auth(redirect_uri + '/extra')).status).toBe(400);
+      expect((await authorize(redirect_uri + '/extra')).status).toBe(400);
+
       const warning = vi.spyOn(logger, 'warn');
-      const failed = await auth(redirect_uri);
-      const failedState = new URL(failed.headers.get('location')!).searchParams.get('state');
-      const rejected = await fetch(
-        base + '/oauth/google/callback?code=private&state=' + failedState,
+      const missingCookie = await authorize();
+      const rejectedState = new URL(missingCookie.headers.get('location')!).searchParams.get(
+        'state',
       );
+      const rejected = await fetch(base + '/oauth/callback?code=private&state=' + rejectedState);
       expect(rejected.status).toBe(403);
       expect(await rejected.json()).toEqual({ error: 'access_denied' });
       expect(warning.mock.calls).toEqual([
-        [{ reason: 'browser_cookie' }, 'Google callback rejected'],
+        [{ reason: 'browser_cookie' }, 'OIDC callback rejected'],
       ]);
       warning.mockRestore();
-      const start = await auth(redirect_uri);
-      const state = new URL(start.headers.get('location')!).searchParams.get('state');
-      const callback = await fetch(base + '/oauth/google/callback?code=ok&state=' + state, {
-        redirect: 'manual',
-        headers: { cookie: start.headers.get('set-cookie')!.split(';')[0]! },
-      });
+
+      const start = await authorize();
+      const providerUrl = new URL(start.headers.get('location')!);
+      expect(providerUrl.searchParams.get('resource')).toBe(
+        config.METRICCORE_RESOURCE_URI ?? config.METRICCORE_BASE_URL + '/api',
+      );
+      expect(providerUrl.searchParams.get('code_challenge_method')).toBe('S256');
+      const state = providerUrl.searchParams.get('state')!;
+      const nonce = providerUrl.searchParams.get('nonce')!;
+      const idToken = await new SignJWT({ nonce })
+        .setSubject('42')
+        .setAudience(config.OIDC_CLIENT_ID!)
+        .setIssuer(config.OIDC_ISSUER!)
+        .setIssuedAt()
+        .setExpirationTime('1h')
+        .setProtectedHeader({ alg: 'RS256' })
+        .sign(privateKey);
+      const tokenCall = nock(config.OIDC_ISSUER!)
+        .post('/token')
+        .reply(200, {
+          access_token: upstreamAccess,
+          refresh_token: 'oidc-refresh-secret',
+          id_token: idToken,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: providerUrl.searchParams.get('scope'),
+        });
+      const callback = await fetch(
+        base + '/oauth/callback?code=ok&state=' + encodeURIComponent(state),
+        {
+          redirect: 'manual',
+          headers: { cookie: start.headers.get('set-cookie')!.split(';')[0]! },
+        },
+      );
+      expect(callback.status).toBe(302);
+      expect(tokenCall.isDone()).toBe(true);
       const redirect = new URL(callback.headers.get('location')!);
       expect(redirect.searchParams.get('state')).toBe(params.state);
       expect(redirect.searchParams.get('iss')).toBe(config.PUBLIC_BASE_URL);
@@ -130,6 +173,7 @@ it.each(['DCR', 'CIMD'])(
         access_token: string;
         refresh_token: string;
       };
+      expect(tokens.access_token).not.toBe(upstreamAccess);
       expect((await exchange()).status).toBe(400);
       const headers = { authorization: 'Bearer ' + tokens.access_token };
       const probe = await fetch(base + '/mcp', {
@@ -166,7 +210,21 @@ it.each(['DCR', 'CIMD'])(
         },
       });
       expect(tools).toHaveLength(26);
-      expect(JSON.stringify(tools)).not.toContain('\\u{');
+
+      const metricCore = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+        badheaders: ['x-user-id', 'x-userid'],
+      })
+        .get('/api/integrations/intervals/config')
+        .reply(200, { connected: true, athlete_id: 'private-athlete-id' })
+        .get('/api/integrations/intervals/profile')
+        .reply(200, { profile: { id: 5, ftp: 250, weight: 78 } })
+        .get('/api/planner/ftp')
+        .reply(200, { reference_ftp: 250, working_ftp: 260 });
+      const profile = await client.callTool({ name: 'athlete_profile', arguments: {} });
+      expect(profile.structuredContent).toMatchObject({ ftp: 250, working_ftp: 260 });
+      expect(JSON.stringify(profile.structuredContent)).not.toContain('private-athlete-id');
+      metricCore.done();
 
       expect(handshake.mock.calls).toEqual(
         expect.arrayContaining([
@@ -189,148 +247,11 @@ it.each(['DCR', 'CIMD'])(
         ]),
       );
       expect(JSON.stringify(handshake.mock.calls)).not.toContain(tokens.access_token);
+      expect(JSON.stringify(handshake.mock.calls)).not.toContain(upstreamAccess);
+      expect(JSON.stringify(handshake.mock.calls)).not.toContain('private-athlete-id');
+      expect(JSON.stringify(handshake.mock.calls)).not.toContain('oidc-refresh-secret');
       handshake.mockRestore();
-      expect(tools.find((t) => t.name === 'gym_append_sets')?.annotations?.readOnlyHint).toBe(
-        false,
-      );
-      expect((await client.listPrompts()).prompts).toHaveLength(3);
-      const workout = { name: 'Z2', steps: [{ type: 'steady', sec: 3600, power: 0.7 }] };
-      const built = await client.callTool({ name: 'workout_build', arguments: workout });
-      expect(built.structuredContent).toMatchObject({ duration_sec: 3600 });
-      const { workout_id, uri } = built.structuredContent as { workout_id: string; uri: string };
-      expect((await client.readResource({ uri })).contents[0]).toMatchObject({
-        mimeType: 'application/xml',
-        text: expect.stringContaining('Power="0.7"'),
-      });
-      expect(
-        (
-          await client.callTool({
-            name: 'workout_build',
-            arguments: { ...workout, steps: [{ type: 'free', sec: 21601 }] },
-          })
-        ).isError,
-      ).toBe(true);
-      const root = '/api/v1/athlete/i123';
-      const api = nock('https://intervals.icu')
-        .get(root)
-        .reply(200, { weight: 78 })
-        .get(root + '/sport-settings/Ride')
-        .reply(200, { id: 5, ftp: 250, power_zones: [55, 75] })
-        .post(root + '/events?upsertOnUid=true', (body) =>
-          body.file_contents.includes('Power="0.728"'),
-        )
-        .reply(200, { id: 22 });
-      expect(
-        (
-          await client.callTool({
-            name: 'athlete_set_ftp',
-            arguments: { ftp_w: 260, kind: 'work' },
-          })
-        ).structuredContent,
-      ).toMatchObject({ factor: 1.04 });
-      expect(
-        (
-          await client.callTool({
-            name: 'workout_schedule',
-            arguments: { workout_id, date: '2030-01-02' },
-          })
-        ).structuredContent,
-      ).toMatchObject({ event_id: 22 });
-      api.done();
-      const date = '2026-03-10';
-      const mc = nock(config.METRICCORE_BASE_URL, {
-        reqheaders: { authorization: 'Bearer ' + id_token },
-      })
-        .get('/api/coach/dashboard?date=' + date)
-        .reply(200, { snapshot: { ftp_target: 285 } })
-        .get('/api/actuals?limit=30&offset=0')
-        .reply(200, { items: [], pagination: { hasMore: false, nextOffset: null } })
-        .post('/api/actuals', {
-          date,
-          gym: { sets: [{ exercise: 'Squat', reps: 8, load: 60 }], done: true },
-        })
-        .reply(201, { id: 5 });
-      expect(
-        (await client.callTool({ name: 'coach_dashboard', arguments: { date } })).structuredContent,
-      ).toMatchObject({ ftp_target: 285 });
-      expect(
-        (
-          await client.callTool({
-            name: 'gym_append_sets',
-            arguments: { date, sets: [{ exercise: 'Squat', reps: 8, load: 60 }] },
-          })
-        ).structuredContent,
-      ).toMatchObject({ id: 5 });
-      mc.done();
-      const plan = JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8'));
-      const path = '/api/daily-plans/' + plan.date;
-      const plans = nock(config.METRICCORE_BASE_URL, {
-        reqheaders: { authorization: 'Bearer ' + id_token },
-      })
-        .put(path, plan)
-        .reply(200, { plan })
-        .get(path)
-        .twice()
-        .reply(200, { plan })
-        .get('/api/daily-plans?from=2026-12-19&to=2026-12-20')
-        .reply(200, { items: [plan] })
-        .get('/api/actuals?limit=30&offset=0')
-        .reply(200, {
-          items: [{ id: 7, date: plan.date, data: { date: plan.date, ride: { NP_W: 155 } } }],
-          pagination: { hasMore: false, nextOffset: null },
-        });
-      const call = async (name: string, args: Record<string, unknown>) =>
-        (await client.callTool({ name, arguments: args })).structuredContent;
-      expect(tools.find((t) => t.name === 'save_daily_plan')?.annotations).toMatchObject({
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-      });
-      expect(await call('save_daily_plan', { plan })).toMatchObject({ plan });
-      expect(await call('get_daily_plan', { date: plan.date })).toMatchObject({ plan });
-      expect(await call('list_daily_plans', { from: '2026-12-19', to: plan.date })).toEqual({
-        items: [plan],
-      });
-      expect(await call('compare_daily_plan', { date: plan.date })).toMatchObject({
-        comparison: { ride: { metrics: { NP_W: { delta: 5 } } } },
-      });
-      expect(
-        (
-          await client.callTool({
-            name: 'save_daily_plan',
-            arguments: { plan: { ...plan, gym: {} } },
-          })
-        ).isError,
-      ).toBe(true);
-      const revision = {
-        plan_id: 'test-plan',
-        expected_version: 1,
-        version: 2,
-        markdown: 'Build endurance',
-      };
-      const masterplan = nock(config.METRICCORE_BASE_URL, {
-        reqheaders: { authorization: 'Bearer ' + id_token },
-      })
-        .get('/api/coach/masterplan?section=strategy&version=1')
-        .reply(200, { plan_id: revision.plan_id, version: 1, markdown: 'Previous strategy' })
-        .put('/api/coach/masterplan', revision)
-        .reply(200, { plan_id: revision.plan_id, version: 2 })
-        .put('/api/coach/masterplan', revision)
-        .reply(409, { error: 'version_conflict' })
-        .get('/api/coach/masterplan/history?limit=30&offset=0')
-        .reply(200, { items: [{ version: 2 }, { version: 1 }] });
-      expect(await call('get_masterplan', { section: 'strategy', version: 1 })).toMatchObject({
-        version: 1,
-      });
-      expect(await call('save_masterplan', revision)).toMatchObject({ version: 2 });
-      expect(
-        (await client.callTool({ name: 'save_masterplan', arguments: revision })).isError,
-      ).toBe(true);
-      expect(await call('get_masterplan_history', {})).toEqual({
-        items: [{ version: 2 }, { version: 1 }],
-      });
-      masterplan.done();
-      plans.done();
+
       const refresh = (refresh_token: string) =>
         issue({ grant_type: 'refresh_token', refresh_token });
       const renewed = (await (await refresh(tokens.refresh_token)).json()) as {

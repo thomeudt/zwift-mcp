@@ -1,11 +1,10 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { PublicError, type Config } from '../config.js';
-import type { Store } from '../store/db.js';
+import { PublicError } from '../config.js';
+import type { MetricCore } from './metriccore.js';
 
 export const identifier = z.string().regex(/^[\w-]{1,128}$/);
 export type Range = { from: string; to: string };
-const query = ({ from, to }: Range) => ({ oldest: from, newest: to });
+const query = ({ from, to }: Range) => ({ from, to });
 const number = z.number().nullish();
 const summary = z.object({
   id: z.union([z.int(), identifier]),
@@ -58,109 +57,86 @@ export const rideTypes = [
   'Velomobile',
 ];
 export class Intervals {
-  private root: string;
-  constructor(
-    private c: Config,
-    private store: Store,
-    private sub: string,
-  ) {
-    this.root = '/athlete/' + c.INTERVALS_ATHLETE_ID;
-  }
-  private async call(
-    path: string,
-    params: Record<string, string> = {},
-    method = 'GET',
-    body?: unknown,
-  ): Promise<unknown> {
-    // One external athlete per credential. See docs/ASSUMPTIONS.md.
-    const id = this.c.INTERVALS_ATHLETE_ID;
-    const owner = this.store.get<string>('athlete-owner', id);
-    if (owner && owner !== this.sub)
-      throw new PublicError('No Intervals athlete linked to this account.');
-    if (!owner) this.store.put('athlete-owner', id, this.sub);
-    const url = new URL('https://intervals.icu/api/v1' + path);
-    url.search = new URLSearchParams(params).toString();
-    const authorization =
-      'Basic ' + Buffer.from('API_KEY:' + this.c.INTERVALS_API_KEY).toString('base64');
-    for (let attempt = 0; ; attempt++) {
-      const res = await fetch(url, {
-        headers: { authorization, 'content-type': 'application/json' },
-        method,
-        body: JSON.stringify(body),
-        redirect: 'error',
-        signal: AbortSignal.timeout(10000),
-      });
-      if (res.ok) return method === 'DELETE' ? undefined : res.json();
-      await res.body?.cancel();
-      if (attempt >= 2 || (res.status !== 429 && res.status < 500))
-        throw new PublicError('Intervals request failed (HTTP ' + res.status + ').');
-      await delay(
-        Math.min(
-          10000,
-          Math.max(300 * 2 ** attempt, (Number(res.headers.get('retry-after')) || 0) * 1000),
-        ),
-      );
-    }
-  }
+  constructor(private metric: MetricCore) {}
+
   async schedule(uid: string, date: string, name: string, xml: string) {
     return z.object({ id: z.int() }).parse(
-      await this.call(this.root + '/events', { upsertOnUid: 'true' }, 'POST', {
-        uid,
-        category: 'WORKOUT',
-        start_date_local: date + 'T00:00:00',
-        type: this.c.INTERVALS_WORKOUT_TYPE,
-        name,
-        filename: 'workout.zwo',
-        file_contents: xml,
-      }),
+      await this.metric.intervalsRequest(
+        'events',
+        'POST',
+        {},
+        {
+          uid,
+          date,
+          name,
+          zwo_xml: xml,
+        },
+      ),
     );
   }
   async events(range: Range) {
     return z
       .array(event)
-      .parse(await this.call(this.root + '/events', { ...query(range), category: 'WORKOUT' }))
+      .parse((await this.metric.intervalsRequest('events', 'GET', query(range))).items)
       .filter((e) => e.category === 'WORKOUT');
   }
   async remove(id: number) {
-    const item = event.parse(await this.call(this.root + '/events/' + id));
+    const item = event.parse((await this.metric.intervalsRequest('events/' + id)).event);
     if (item.category !== 'WORKOUT' || item.id !== id)
       throw new PublicError('Expected a workout event.');
-    await this.call(this.root + '/events/' + id, {}, 'DELETE');
+    await this.metric.intervalsRequest('events/' + id, 'DELETE');
   }
   async activities(range: Range, type?: string) {
     return z
       .array(activity)
-      .parse(await this.call(this.root + '/activities', query(range)))
+      .parse(
+        (
+          await this.metric.intervalsRequest('activities', 'GET', {
+            ...query(range),
+            ...(type && { type }),
+          })
+        ).items,
+      )
       .filter((a) => (type ? a.type === type : rideTypes.includes(a.type ?? '')));
   }
   async activity(id: string) {
-    return activity.parse(await this.call('/activity/' + identifier.parse(id)));
+    return activity.parse(
+      (await this.metric.intervalsRequest('activities/' + encodeURIComponent(identifier.parse(id))))
+        .activity,
+    );
   }
   async laps(id: string) {
-    return (
-      z
-        .object({ icu_intervals: z.array(lap).nullish() })
-        .parse(await this.call('/activity/' + identifier.parse(id) + '/intervals')).icu_intervals ??
-      []
-    );
+    return z
+      .array(lap)
+      .parse(
+        (
+          await this.metric.intervalsRequest(
+            'activities/' + encodeURIComponent(identifier.parse(id)) + '/laps',
+          )
+        ).items,
+      );
   }
   async streams(id: string, types: string[], stride: number) {
     const data = z
       .array(z.object({ type: z.string(), data: z.array(z.number().nullable()).nullable() }))
       .parse(
-        await this.call('/activity/' + identifier.parse(id) + '/streams.json', {
-          types: types.join(','),
-          includeDefaults: 'false',
-        }),
+        (
+          await this.metric.intervalsRequest(
+            'activities/' + encodeURIComponent(identifier.parse(id)) + '/streams',
+            'GET',
+            {
+              types: types.join(','),
+              stride: String(stride),
+            },
+          )
+        ).items,
       );
-    return data
-      .filter((s) => types.includes(s.type))
-      .map((s) => ({ ...s, data: s.data?.filter((_, i) => i % stride === 0) ?? [] }));
+    return data.filter((s) => types.includes(s.type)).map((s) => ({ ...s, data: s.data ?? [] }));
   }
   async load(range: Range) {
     return z
       .array(z.object({ id: z.iso.date(), ctl: number, atl: number }))
-      .parse(await this.call(this.root + '/wellness', query(range)))
+      .parse((await this.metric.intervalsRequest('training-load', 'GET', query(range))).items)
       .map(({ id, ctl, atl }) => ({
         date: id,
         ctl,
@@ -169,15 +145,12 @@ export class Intervals {
       }));
   }
   async profile() {
-    const [athlete, settings] = await Promise.all([
-      this.call(this.root),
-      this.call(this.root + '/sport-settings/Ride'),
-    ]);
-    const { weight, icu_weight } = z.object({ weight: number, icu_weight: number }).parse(athlete);
-    return { ...sport.parse(settings), weight: weight ?? icu_weight };
+    return sport
+      .extend({ weight: number })
+      .parse((await this.metric.intervalsRequest('profile')).profile);
   }
-  async setReference(id: number, ftp: number) {
-    await this.call(this.root + '/sport-settings/' + id, {}, 'PUT', { ftp });
+  async setReference(_id: number, ftp: number) {
+    await this.metric.intervalsRequest('profile/ftp', 'PUT', {}, { ftp });
   }
   async compare(id: string, interval_id?: string) {
     const a = interval_id ? undefined : await this.activity(id);

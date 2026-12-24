@@ -4,7 +4,7 @@ import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js'
 import { pino } from 'pino';
 import type { Config } from './config.js';
 import { morningCheck } from './adapters/metriccore.js';
-import { Google } from './auth/google.js';
+import { OIDC } from './auth/oidc.js';
 import { oauth } from './auth/oauth.js';
 import { Store } from './store/db.js';
 import { context } from './mcp/context.js';
@@ -22,7 +22,7 @@ class HandshakeTransport extends StreamableHTTPServerTransport {
   }
 }
 
-export function createApp(c: Config, store = new Store(c), google = new Google(c, store)) {
+export function createApp(c: Config, store = new Store(c), oidc = new OIDC(c, store)) {
   const app = express();
   const logger = pino({
     level: c.LOG_LEVEL,
@@ -65,7 +65,7 @@ export function createApp(c: Config, store = new Store(c), google = new Google(c
   });
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
   app.use(['/token', '/register'], express.json({ limit: '32kb' }));
-  const bearer = oauth(app, c, store, google, logger);
+  const bearer = oauth(app, c, store, oidc, logger);
   app.use(
     '/mcp',
     (req, res, next) => {
@@ -109,7 +109,7 @@ export function createApp(c: Config, store = new Store(c), google = new Google(c
     bearer,
   );
   app.post('/mcp', express.json({ limit: '1mb' }), async (req, res) => {
-    const server = register(context(c, store, google, req.user!.sub));
+    const server = register(context(c, oidc, req.user!.sub));
     const transport = new HandshakeTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

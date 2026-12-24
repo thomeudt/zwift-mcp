@@ -11,28 +11,36 @@ and daily records in MetricCore. The 26 tools enabled by default are available a
    `chmod 600 .env`. Set `PUBLIC_BASE_URL` to a public HTTPS origin without a
    trailing slash or path. The instructions below refer to this origin as `<BASE>`.
 2. Run `openssl rand -base64 32` to generate `TOKEN_ENC_KEY`. Store it separately
-   from the SQLite backup. The key is required to recover saved Google refresh
-   tokens and the generated signing key. Leave `JWT_SIGNING_KEY` empty to use a
+   from the SQLite backup. The key protects OIDC refresh tokens and the generated
+   signing key. Leave `JWT_SIGNING_KEY` empty to use a
    persistent ES256 key pair, or supply a separate random Base64 key of at least
    32 bytes to use HS256.
-3. Add `<BASE>/oauth/google/callback` as an authorized redirect URI on
-   **MetricCore's existing Google web client**. Set `GOOGLE_CLIENT_ID` and
-   `GOOGLE_CLIENT_SECRET` from that client. Set `ALLOWED_EMAILS` to your verified
-   Google email address and make sure MetricCore also allows that account.
-4. Set the Google project's publishing status to **In production** for ongoing
-   use. Google documents a seven-day refresh token lifetime for external apps
-   in testing, with an exception for apps that request only basic scopes such
-   as `openid email profile`. These scopes do not require sensitive-scope
-   verification. See [Google's token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration)
-   and [verification guidance](https://support.google.com/cloud/answer/13464323).
-5. Create an API key in the Intervals.icu developer settings. Set
-   `INTERVALS_API_KEY` and `INTERVALS_ATHLETE_ID` (for example, `i12345`).
-   Connect Zwift to Intervals.icu and enable scheduled workout sync and activity
-   import. Use the same cycling FTP in Zwift and Intervals.icu. The default
-   `INTERVALS_WORKOUT_TYPE` is `VirtualRide`.
-6. Start with one email address. The first Intervals.icu request binds the
-   configured athlete to that Google account. Other records are also scoped by
-   Google `sub`. See [assumptions and limitations](docs/ASSUMPTIONS.md).
+3. Configure an OIDC provider and set `AUTH_PROVIDER=oidc`, `OIDC_ISSUER`,
+   `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET`. Register `<BASE>/oauth/callback`
+   as the redirect URI. The provider must support authorization code + PKCE,
+   `offline_access`, refresh tokens, and RFC 8707 `resource` authorization.
+   The MCP requests the `groups` scope with its MetricCore permissions.
+   OIDC access is invite-only through MetricCore's allowlisted, signed group
+   claim; `ALLOWED_EMAILS` is not used in OIDC mode.
+4. Register MetricCore as an API resource in the OIDC provider. Set
+   `METRICCORE_RESOURCE_URI` to the exact registered resource identifier
+   (default: `https://metriccore.cloudfleet.de/api`) and configure the scopes
+   listed in `METRICCORE_SCOPES`. The default scopes are
+   `metriccore:read metriccore:write intervals:read intervals:write`.
+   Pocket ID documents this user-delegated API pattern in its
+   [API guide](https://pocket-id.org/docs/guides/apis).
+5. Connect each user's Intervals account in MetricCore. The Intervals API key
+   and athlete mapping stay in MetricCore; MCP has no global Intervals
+   credential or fallback. MetricCore must proxy Intervals operations and
+   authorize them from the delegated token. See the proposed endpoint and
+   token contract in [MetricCore delegation requirements](docs/metriccore-delegation-contract.md).
+6. Google remains as a transitional identity option using
+   `AUTH_PROVIDER=google`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`, with
+   `<BASE>/oauth/google/callback` registered and `ALLOWED_EMAILS` configured.
+   Google does not issue MetricCore-resource access tokens, so this option is
+   fail-closed for MetricCore operations; do not remove it until production
+   migration and verification are complete. MCP never uses an OIDC ID token as an API token.
+   See [assumptions and limitations](docs/ASSUMPTIONS.md).
 
 ## Run locally
 
@@ -108,7 +116,8 @@ write access to the data directory. Take a consistent SQLite backup that
 accounts for the write-ahead log (WAL) and protect it as health data.
 
 Run one instance behind a TLS reverse proxy. Forward **all paths**, including
-`/.well-known/`, `/register`, `/authorize`, `/oauth/google/callback`, and `/token`.
+`/.well-known/`, `/register`, `/authorize`, `/oauth/callback`,
+`/oauth/google/callback`, and `/token`.
 Configure the proxy to overwrite incoming forwarding headers and pass through
 `Authorization`, `Origin`, and cookies. Keep query strings, headers, and request
 bodies out of access logs. This Caddyfile example runs on the Docker host.
@@ -129,10 +138,10 @@ separate SSE connection over GET.
 
 - **Claude.** Go to Settings → Connectors → Custom Connector. Enter `<BASE>/mcp`,
   select OAuth, and use Claude's OAuth client (CIMD) or automatic registration
-  (DCR). Connect and sign in with the allowed Google account. [Claude setup guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+  (DCR). Connect and sign in with an allowed OIDC account. [Claude setup guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 - **ChatGPT.** Enable developer mode if required by your workspace. Create a
   custom app under Apps or Connectors with `<BASE>/mcp` and OAuth. Use CIMD or DCR,
-  finish the Google sign-in, and enable the app in chat. Write access depends on
+  finish OIDC sign-in, and enable the app in chat. Write access depends on
   your plan and workspace permissions. [ChatGPT setup guide](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [OAuth client registration](https://developers.openai.com/plugins/build/auth)
 
 For manual registration, set `STATIC_CLIENTS` to a JSON array and enter the
@@ -152,8 +161,8 @@ This example uses a placeholder secret for Claude.
 The default `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com` applies to all
 registration methods. Add `localhost` only for local testing. Sign-in uses
 PKCE S256. Access tokens last one hour. Refresh tokens rotate and last 30 days.
-Reusing a rotated refresh token revokes its token family. Reconnect if Google
-access is revoked.
+Reusing a rotated refresh token revokes its token family. Reconnect if the OIDC
+provider revokes authorization.
 
 ## Use it in chat
 
@@ -183,7 +192,8 @@ Pass the returned `workout_id` to `workout_schedule` or provide an inline
 resource as a `.zwo` file in `Documents/Zwift/Workouts/<ID>`. Set `rescale=false`
 to skip the profile lookup.
 
-Use `athlete_set_ftp` with `kind=work` to update the local working FTP.
+Use `athlete_set_ftp` with `kind=work` to update the per-user working FTP stored
+in MetricCore.
 After an FTP test, `kind=reference` updates the reference in Intervals.icu.
 Set the same reference value in Zwift. With `reschedule_future=true`, review the
 `updated`, `skipped`, and `failed` lists.
@@ -272,7 +282,7 @@ connected client's tool list and inspect the `log_write` schema.
 ## Masterplan
 
 On first access, MetricCore imports the selected plan from `plans/` into SQLite
-as version 1. Revisions are scoped to the Google account and plan variant.
+as version 1. Revisions are scoped to the OIDC account and plan variant.
 The dashboard and coach use the latest saved revision of the selected variant.
 
 - `get_masterplan` reads the plan. Use `section` for part of it, such as

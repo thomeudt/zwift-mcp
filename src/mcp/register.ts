@@ -24,9 +24,13 @@ export function register(ctx: Context) {
     'workout',
     new ResourceTemplate('zwift://workouts/{id}.zwo', { list: undefined }),
     { mimeType: 'application/xml' },
-    (uri, v) => ({
+    async (uri, v) => ({
       contents: [
-        { uri: uri.href, mimeType: 'application/xml', text: ctx.planner.read(String(v.id)).xml },
+        {
+          uri: uri.href,
+          mimeType: 'application/xml',
+          text: (await ctx.planner.read(String(v.id))).xml,
+        },
       ],
     }),
   );

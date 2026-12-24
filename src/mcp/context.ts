@@ -1,14 +1,13 @@
 import type { Config } from '../config.js';
-import type { Store } from '../store/db.js';
-import type { Google } from '../auth/google.js';
+import type { OIDC } from '../auth/oidc.js';
 import { Intervals } from '../adapters/intervals.js';
 import { MetricCore } from '../adapters/metriccore.js';
 import { Planner } from './planner.js';
 
-export function context(c: Config, store: Store, google: Google, sub: string) {
-  const api = new Intervals(c, store, sub);
-  const metric = new MetricCore(c.METRICCORE_BASE_URL, () => google.getMetricCoreIdToken(sub));
-  const planner = new Planner(store, sub, api);
+export function context(c: Config, oidc: OIDC, sub: string) {
+  const metric = new MetricCore(c.METRICCORE_BASE_URL, () => oidc.getMetricCoreAccessToken(sub));
+  const api = new Intervals(metric);
+  const planner = new Planner(sub, api, metric);
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: c.TZ }).format(new Date());
   return { api, metric, planner, today, c, sub };
 }
