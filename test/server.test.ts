@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { generateKeyPair, SignJWT, createLocalJWKSet, exportJWK } from 'jose';
 import { it, expect, vi } from 'vitest';
 import nock from 'nock';
@@ -210,6 +211,10 @@ it.each(['DCR', 'CIMD'])(
         },
       });
       expect(tools).toHaveLength(26);
+      expect(tools.find((t) => t.name === 'save_daily_plan')?.description).toContain(
+        'split top and backoff',
+      );
+      expect(tools.find((t) => t.name === 'coach_dashboard')).toBeDefined();
 
       const metricCore = nock(config.METRICCORE_BASE_URL, {
         reqheaders: { authorization: 'Bearer ' + upstreamAccess },
@@ -225,6 +230,21 @@ it.each(['DCR', 'CIMD'])(
       expect(profile.structuredContent).toMatchObject({ ftp: 250, working_ftp: 260 });
       expect(JSON.stringify(profile.structuredContent)).not.toContain('private-athlete-id');
       metricCore.done();
+
+      const plan = JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')) as {
+        date: string;
+      };
+      const rule =
+        'Each gym.targets entry must describe one set type. Split top and backoff sets or different set schemes into separate entries.';
+      const rejectedPlan = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+      })
+        .put('/api/daily-plans/' + plan.date)
+        .reply(400, { error: rule });
+      const planResult = await client.callTool({ name: 'save_daily_plan', arguments: { plan } });
+      expect(planResult.isError).toBe(true);
+      expect(planResult.structuredContent).toEqual({ error: rule });
+      rejectedPlan.done();
 
       expect(handshake.mock.calls).toEqual(
         expect.arrayContaining([

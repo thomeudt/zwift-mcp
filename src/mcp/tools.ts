@@ -216,7 +216,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_masterplan',
-    'Publish a new revision of the selected strategic plan. Read get_masterplan first and pass its plan_id and version as expected_version. Optionally pass the next version. Preserve omitted sections; each submitted fenced JSON section replaces its field. Free Markdown updates strategy. Changes feed the dashboard and coach.',
+    'Publish a new revision of the selected strategic plan. Read get_masterplan first and pass its plan_id and version as expected_version. Optionally pass the next version. Preserve omitted sections; each submitted fenced JSON section replaces its field. Free Markdown updates strategy. Changes feed the training dashboard.',
     {
       plan_id: z.string().min(1).max(256),
       expected_version: revision.max(2147483646),
@@ -237,7 +237,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_daily_plan',
-    'Create or fully replace one DAY_PLAN v1 in MetricCore. Does not change actuals or schedule workouts. Read the current plan before updating.',
+    'Create or fully replace one DAY_PLAN v1 in MetricCore. Each gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts. Read the current plan before updating.',
     { plan: dailyPlan },
     ({ plan }) => metric.savePlan(plan),
     'write',

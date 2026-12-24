@@ -208,8 +208,8 @@ Clients that support MCP resources can read `zwift://athlete/zones`,
 
 ## Daily plans and plan-versus-actual comparison
 
-MetricCore generates a `DAY_PLAN v1` with `POST /api/coach/day-plan` and stores
-it by account and date in `daily_plans` through `PUT /api/daily-plans/{date}`.
+An external agent creates a `DAY_PLAN v1` and stores it by account and date in
+MetricCore through `PUT /api/daily-plans/{date}`.
 The two GET routes return a single plan or a date range. The MCP server compares
 plans against the separately stored `actuals` records. [OpenAPI specification](docs/metriccore-openapi.yaml)
 
@@ -237,7 +237,8 @@ Start the MCP container and load its tools in your connector.
 
 - `save_daily_plan` expects a complete `DAY_PLAN v1` object under `plan`.
   It replaces the existing plan for that account and date. Read the current
-  plan before editing. [Example payload](test/fixtures/day-plan.json)
+  plan before editing. Each `gym.targets` entry describes one set type; split
+  top and backoff sets into separate entries. [Example payload](test/fixtures/day-plan.json)
 - `get_daily_plan` and `compare_daily_plan` default to today. An absent plan
   gives `plan: null`. If either side is missing, the comparison returns the
   available side and `comparison: null`.
@@ -283,7 +284,12 @@ connected client's tool list and inspect the `log_write` schema.
 
 On first access, MetricCore imports the selected plan from `plans/` into SQLite
 as version 1. Revisions are scoped to the OIDC account and plan variant.
-The dashboard and coach use the latest saved revision of the selected variant.
+The training dashboard uses the latest saved revision of the selected variant.
+Deploy a MetricCore version exposing `/api/training/...` before deploying this
+MCP version. The existing MCP tool name `coach_dashboard` remains unchanged.
+Optional competitions use `goals.performance.competitions`: entries have a
+non-empty `name`, ISO `date`, and optional `sport` (`bike` or `gym`); they are
+available through the masterplan and the dashboard's `performance_goals`.
 
 - `get_masterplan` reads the plan. Use `section` for part of it, such as
   `strategy`, `goals`, or `training.macrocycle`. Use `version` to read a past revision.

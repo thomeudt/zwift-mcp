@@ -138,7 +138,7 @@ export class MetricCore {
       },
       body: JSON.stringify(body),
     });
-    if (path.startsWith('coach/masterplan')) {
+    if (path.startsWith('training/masterplan')) {
       if (res.status === 409)
         throw new PublicError(
           'Masterplan version or selection changed. Reload the plan and reapply your changes.',
@@ -161,6 +161,16 @@ export class MetricCore {
     }
     if (res.status === 404 && path.startsWith('daily-plans'))
       throw new PublicError('Daily plans require the updated MetricCore backend.');
+    if (res.status === 400 && method === 'PUT' && path.startsWith('daily-plans/')) {
+      const error = object.safeParse(await res.json().catch(() => undefined));
+      if (
+        error.success &&
+        error.data.error ===
+          'Each gym.targets entry must describe one set type. Split top and backoff sets or different set schemes into separate entries.'
+      )
+        throw new PublicError(error.data.error);
+      throw new PublicError('Invalid daily plan. Check its fields and date.');
+    }
     if (!res.ok) throw new PublicError('MetricCore request failed (HTTP ' + res.status + ').');
     return object.parse(await res.json());
   }
@@ -245,13 +255,13 @@ export class MetricCore {
     return this.call('measurements' + (date ? '?date=' + date : ''));
   }
   dashboard(date: string) {
-    return this.call('coach/dashboard?date=' + date);
+    return this.call('training/dashboard?date=' + date);
   }
   masterplan(section?: string, version?: number) {
     const query = new URLSearchParams();
     if (section !== undefined) query.set('section', section);
     if (version !== undefined) query.set('version', String(version));
-    return this.call('coach/masterplan?' + query);
+    return this.call('training/masterplan?' + query);
   }
   saveMasterplan(revision: {
     markdown: string;
@@ -259,11 +269,11 @@ export class MetricCore {
     expected_version: number;
     version?: number;
   }) {
-    return this.call('coach/masterplan', 'PUT', revision);
+    return this.call('training/masterplan', 'PUT', revision);
   }
   masterplanHistory(limit: number, offset: number) {
     return this.call(
-      'coach/masterplan/history?' +
+      'training/masterplan/history?' +
         new URLSearchParams({ limit: String(limit), offset: String(offset) }),
     );
   }

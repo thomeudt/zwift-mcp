@@ -2,23 +2,742 @@ openapi: 3.1.0
 info:
   title: MetricCore API
   version: 1.0.0
-  description: 'Training, Ernährung und Check-ins. JSON-Anfragen sind auf 50 MB begrenzt.'
+  description: 'Training, nutrition, check-ins, per-user integrations, and planner APIs. Most JSON requests are limited to 256 KiB; Intervals workout and Planner document writes are limited to 2 MiB.'
 servers:
   - url: 'http://localhost:8000'
-    description: Lokaler Express-Server
+    description: Local Express server
 security:
   - googleIdToken: []
+  - oidcUserAccessToken: []
+  - browserSession: []
 paths:
+  /.well-known/oauth-protected-resource:
+    get:
+      operationId: getProtectedResourceMetadata
+      summary: Advertise OAuth protected-resource metadata for MCP clients
+      security: []
+      responses:
+        '200':
+          description: OAuth 2.0 Protected Resource Metadata (RFC 9728)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [resource, authorization_servers, scopes_supported, bearer_methods_supported]
+                properties:
+                  resource: { type: string, format: uri }
+                  authorization_servers:
+                    type: array
+                    items: { type: string, format: uri }
+                  scopes_supported:
+                    type: array
+                    items: { type: string }
+                  bearer_methods_supported:
+                    type: array
+                    items: { type: string, enum: [header] }
+        '404':
+          description: OIDC resource-server authentication is not configured
+
+  /auth/config:
+    get:
+      operationId: getAuthConfig
+      summary: Get the available login methods
+      security: []
+      responses:
+        '200':
+          description: Login provider availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [oidcEnabled, googleEnabled]
+                properties:
+                  oidcEnabled: { type: boolean }
+                  googleEnabled: { type: boolean }
+
+  /auth/session:
+    get:
+      operationId: getBrowserSession
+      summary: Get the current browser session and its CSRF token
+      security: []
+      responses:
+        '200':
+          description: Current user session, or null when signed out
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, csrfToken]
+                properties:
+                  user:
+                    anyOf:
+                      - type: object
+                        properties:
+                          userId: { type: string }
+                          role: { type: string, enum: [ADMIN, ATHLETE] }
+                      - type: 'null'
+                  csrfToken:
+                    type:
+                      - string
+                      - 'null'
+
+  /auth/oidc/login:
+    get:
+      operationId: startOidcLogin
+      summary: Start OIDC authorization code login with PKCE
+      security: []
+      responses:
+        '302': { description: Redirect to the configured OIDC authorization endpoint }
+        '503': { description: OIDC browser login is not configured or available }
+
+  /auth/oidc/callback:
+    get:
+      operationId: completeOidcLogin
+      summary: Complete OIDC authorization code login
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+        - name: state
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '303': { description: Login succeeded; redirect to the configured web origin }
+        '400': { description: Authorization response or state is invalid }
+        '401': { description: OIDC identity verification failed }
+
+  /auth/logout:
+    post:
+      operationId: logoutBrowserSession
+      summary: End the current browser session
+      security:
+        - browserSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Browser session ended }
+        '403': { description: CSRF token is missing or invalid }
+
+  /api/auth/link/google:
+    post:
+      operationId: linkGoogleIdentity
+      summary: Explicitly link a Google identity to the current OIDC account
+      description: Requires both an OIDC browser session with a valid CSRF token and a valid allowlisted Google ID token. Email is never used to link accounts. Existing google_<sub> IDs are preserved. An optional fingerprint explicitly permits discarding exactly one matching version-1 OIDC masterplan. All other OIDC-owned data blocks linking.
+      security:
+        - browserSession: []
+          googleIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                discardMasterplanSha256:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
+                  description: SHA-256 of the UTF-8 masterplan snapshot to discard with explicit user approval.
+      responses:
+        '200':
+          description: Google identity linked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [linked, identity, userId]
+                properties:
+                  linked: { type: boolean }
+                  userId: { type: string }
+                  identity:
+                    type: object
+                    required: [issuer, subject]
+                    properties:
+                      issuer: { type: string }
+                      subject: { type: string }
+        '401': { description: Both authenticated identities are required }
+        '403': { description: CSRF token is missing or invalid }
+        '409': { description: Identity conflict or legacy account data requires migration }
+
+  /api/integrations/intervals:
+    get:
+      operationId: getIntervalsIntegration
+      summary: Get the current user's Intervals.icu integration status
+      x-required-scope: intervals:read
+      responses:
+        '200':
+          description: Integration metadata; the API key is never returned
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connected, athleteId, workoutType, updatedAt, encryptionConfigured]
+                properties:
+                  connected: { type: boolean }
+                  athleteId: { type: string }
+                  workoutType: { type: string, enum: [WORKOUT, RACE, NOTE, OTHER] }
+                  updatedAt:
+                    type:
+                      - string
+                      - 'null'
+                    format: date-time
+                  encryptionConfigured: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      operationId: saveIntervalsIntegration
+      summary: Save this user's Intervals.icu athlete ID and API key
+      x-required-scope: intervals:write
+      description: The API key is encrypted at rest and is never returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [athleteId, apiKey]
+              properties:
+                athleteId: { type: string, minLength: 1, maxLength: 80 }
+                apiKey: { type: string, minLength: 1, maxLength: 512, writeOnly: true }
+                workoutType: { type: string, enum: [WORKOUT, RACE, NOTE, OTHER], default: WORKOUT }
+      responses:
+        '200':
+          description: Integration settings saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connected, athleteId, workoutType]
+                properties:
+                  connected: { type: boolean, const: true }
+                  athleteId: { type: string }
+                  workoutType: { type: string, enum: [WORKOUT, RACE, NOTE, OTHER] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { description: Credential encryption is not configured }
+    delete:
+      operationId: deleteIntervalsIntegration
+      summary: Remove this user's Intervals.icu integration
+      x-required-scope: intervals:write
+      responses:
+        '200':
+          description: Integration removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connected]
+                properties:
+                  connected: { type: boolean, const: false }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/integrations/intervals/test:
+    post:
+      operationId: testIntervalsIntegration
+      summary: Test the saved Intervals.icu connection
+      x-required-scope: intervals:read
+      responses:
+        '200':
+          description: Connection succeeded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connected, athleteId]
+                properties:
+                  connected: { type: boolean, const: true }
+                  athleteId: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Intervals.icu is not configured }
+        '502': { description: The Intervals.icu connection failed }
+
+  /api/integrations/intervals/config:
+    get:
+      operationId: getIntervalsProxyConfiguration
+      summary: Get sanitized Intervals.icu connection configuration for the current user
+      x-required-scope: intervals:read
+      description: Returns connected false or the configured athlete and workout type. Never returns an API key.
+      responses:
+        '200':
+          description: Sanitized per-user Intervals configuration
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [connected]
+                    properties:
+                      connected: { type: boolean, const: false }
+                  - type: object
+                    required: [connected, athlete_id, workout_type]
+                    properties:
+                      connected: { type: boolean, const: true }
+                      athlete_id: { type: string }
+                      workout_type: { type: string, enum: [WORKOUT, RACE, NOTE, OTHER] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/integrations/intervals/profile:
+    get:
+      operationId: getIntervalsProfile
+      summary: Read the current user's Intervals.icu profile
+      x-required-scope: intervals:read
+      responses:
+        '200':
+          description: Normalized profile
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profile]
+                properties:
+                  profile: { $ref: '#/components/schemas/IntervalsProfile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Intervals.icu is not configured for this user }
+        '502': { description: The Intervals.icu request failed or returned invalid data }
+
+  /api/integrations/intervals/events:
+    get:
+      operationId: listIntervalsEvents
+      summary: List the current user's Intervals.icu events for a date range
+      x-required-scope: intervals:read
+      parameters:
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+      responses:
+        '200':
+          description: User's events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { type: object, additionalProperties: true } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Intervals.icu is not configured for this user }
+        '502': { description: The Intervals.icu request failed }
+    post:
+      operationId: createIntervalsEvent
+      summary: Schedule an event using this user's configured workout type
+      x-required-scope: intervals:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [uid, date, name, zwo_xml]
+              properties:
+                uid: { type: string, minLength: 1, maxLength: 200 }
+                date: { type: string, format: date }
+                name: { type: string, minLength: 1, maxLength: 200 }
+                zwo_xml: { type: string, minLength: 1, maxLength: 524288 }
+      responses:
+        '200':
+          description: Created provider event identifier
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: integer, minimum: 1 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Intervals.icu is not configured for this user }
+        '502': { description: The Intervals.icu request failed or returned invalid data }
+
+  '/api/integrations/intervals/events/{eventId}':
+    parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      operationId: getIntervalsEvent
+      summary: Get a current-user Intervals.icu event
+      x-required-scope: intervals:read
+      responses:
+        '200':
+          description: Event
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event]
+                properties:
+                  event: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Event or Intervals configuration not found }
+        '502': { description: The Intervals.icu request failed }
+    delete:
+      operationId: deleteIntervalsEvent
+      summary: Delete a current-user Intervals.icu event
+      x-required-scope: intervals:write
+      responses:
+        '200':
+          description: Event deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Intervals.icu is not configured for this user }
+        '502': { description: The Intervals.icu request failed }
+
+  /api/integrations/intervals/activities:
+    get:
+      operationId: listIntervalsActivities
+      summary: List the current user's Intervals.icu activities for a date range
+      x-required-scope: intervals:read
+      parameters:
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+        - name: type
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_-]{0,39}$' }
+      responses:
+        '200':
+          description: User's activities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { type: object, additionalProperties: true } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Intervals.icu is not configured for this user }
+        '502': { description: The Intervals.icu request failed }
+
+  '/api/integrations/intervals/activities/{activityId}':
+    parameters:
+      - name: activityId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,100}$' }
+    get:
+      operationId: getIntervalsActivity
+      summary: Get a current-user Intervals.icu activity
+      x-required-scope: intervals:read
+      responses:
+        '200':
+          description: Activity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [activity]
+                properties:
+                  activity: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Activity or Intervals configuration not found }
+        '502': { description: The Intervals.icu request failed }
+
+  '/api/integrations/intervals/activities/{activityId}/laps':
+    parameters:
+      - name: activityId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,100}$' }
+    get:
+      operationId: listIntervalsActivityLaps
+      summary: List laps for a current-user Intervals.icu activity
+      x-required-scope: intervals:read
+      responses:
+        '200':
+          description: Activity laps
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { type: object, additionalProperties: true } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Activity or Intervals configuration not found }
+        '502': { description: The Intervals.icu request failed }
+
+  '/api/integrations/intervals/activities/{activityId}/streams':
+    parameters:
+      - name: activityId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,100}$' }
+    get:
+      operationId: getIntervalsActivityStreams
+      summary: Read streams for a current-user Intervals.icu activity
+      x-required-scope: intervals:read
+      parameters:
+        - name: types
+          in: query
+          required: true
+          schema:
+            {
+              type: string,
+              pattern: '^[A-Za-z][A-Za-z0-9_-]{0,39}(,[A-Za-z][A-Za-z0-9_-]{0,39}){0,19}$',
+            }
+        - name: stride
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 1000 }
+      responses:
+        '200':
+          description: Activity streams
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [type, data]
+                      properties:
+                        type: { type: string }
+                        data:
+                          type: array
+                          items: { type: [number, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Activity or Intervals configuration not found }
+        '502': { description: The Intervals.icu request failed }
+
+  /api/integrations/intervals/training-load:
+    get:
+      operationId: getIntervalsTrainingLoad
+      summary: Get current-user training-load data for a date range
+      x-required-scope: intervals:read
+      parameters:
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+      responses:
+        '200':
+          description: Training load series
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, ctl, atl]
+                      properties:
+                        id: { type: string, format: date }
+                        ctl: { type: [number, 'null'] }
+                        atl: { type: [number, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Intervals.icu is not configured for this user }
+        '502': { description: The Intervals.icu request failed }
+
+  /api/integrations/intervals/profile/ftp:
+    put:
+      operationId: setIntervalsFtp
+      summary: Set the current user's Intervals.icu FTP
+      x-required-scope: intervals:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ftp]
+              properties:
+                ftp: { type: number, exclusiveMinimum: 0, maximum: 2000 }
+      responses:
+        '200':
+          description: FTP updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated]
+                properties:
+                  updated: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Intervals.icu is not configured for this user }
+        '502': { description: The Intervals.icu request failed }
+
+  /api/planner/ftp:
+    get:
+      operationId: getPlannerFtp
+      summary: Get this user's planner FTP values
+      x-required-scope: metriccore:read
+      responses:
+        '200':
+          description: Saved FTP values or null before initialization
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reference_ftp, working_ftp]
+                properties:
+                  reference_ftp: { type: [number, 'null'], exclusiveMinimum: 0 }
+                  working_ftp: { type: [number, 'null'], exclusiveMinimum: 0 }
+    put:
+      operationId: savePlannerFtp
+      summary: Save this user's planner FTP values
+      x-required-scope: metriccore:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reference_ftp, working_ftp]
+              properties:
+                reference_ftp: { type: number, exclusiveMinimum: 0, maximum: 2000 }
+                working_ftp: { type: number, exclusiveMinimum: 0, maximum: 2000 }
+      responses:
+        '200':
+          description: Saved FTP settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reference_ftp, working_ftp]
+                properties:
+                  reference_ftp: { type: number, exclusiveMinimum: 0 }
+                  working_ftp: { type: number, exclusiveMinimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  '/api/planner/workouts/{workoutId}':
+    parameters:
+      - name: workoutId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,160}$' }
+    get:
+      operationId: getPlannerWorkout
+      summary: Get a current-user generated planner workout document
+      x-required-scope: metriccore:read
+      responses:
+        '200':
+          description: Stored workout document
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlannerWorkout' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: savePlannerWorkout
+      summary: Save or replace a current-user planner workout document
+      x-required-scope: metriccore:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [workout_id, original, xml]
+              properties:
+                workout_id: { type: string, pattern: '^[A-Za-z0-9._:-]{1,160}$' }
+                original: { type: object }
+                xml: { type: string, minLength: 1, maxLength: 524288 }
+      responses:
+        '200':
+          description: Stored workout identifier
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workout_id]
+                properties:
+                  workout_id: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /api/planner/scheduled-workouts:
+    get:
+      operationId: listPlannerScheduledWorkouts
+      summary: List this user's scheduled planner workouts for a date range
+      x-required-scope: metriccore:read
+      parameters:
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+      responses:
+        '200':
+          description: Scheduled workout records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ScheduledWorkout' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  '/api/planner/scheduled-workouts/{id}':
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,160}$' }
+    put:
+      operationId: savePlannerScheduledWorkout
+      summary: Save or replace a scheduled workout for this user
+      x-required-scope: metriccore:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScheduledWorkout' }
+      responses:
+        '200':
+          description: Schedule saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [saved]
+                properties:
+                  saved: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+    delete:
+      operationId: deletePlannerScheduledWorkout
+      summary: Delete this user's scheduled workout by event identifier
+      x-required-scope: metriccore:write
+      parameters:
+      responses:
+        '200':
+          description: Schedule deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
 
   /api/me:
     get:
       tags:
-        - Zugang
+        - Access
       operationId: getMe
-      summary: Zugriff prüfen und Google-Profil abrufen
+      summary: Get the authenticated user and identity
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -28,17 +747,23 @@ paths:
                 properties:
                   user:
                     type: object
-                    required:
-                      - userId
-                      - payload
+                    required: [userId]
                     properties:
                       userId:
                         type: string
+                      role:
+                        type: string
+                        enum: [ADMIN, ATHLETE]
+                      identity:
+                        type: object
+                        properties:
+                          issuer: { type: string }
+                          subject: { type: string }
+                      authMethod:
+                        type: string
+                        enum: [google, oidc_access_token]
                       payload:
                         type: object
-                        required:
-                          - sub
-                          - email
                         properties:
                           sub:
                             type: string
@@ -109,6 +834,7 @@ paths:
     put:
       operationId: saveDailyPlan
       summary: Create or replace the authenticated user's complete plan for the matching date
+      description: Each gym.targets entry describes one homogeneous set type. Split top and backoff sets or distinct set schemes into separate entries. Rest-pause clusters remain one set type. Existing saved plans remain readable.
       requestBody:
         required: true
         content:
@@ -127,13 +853,30 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      operationId: deleteDailyPlan
+      summary: Delete the authenticated user's plan for a date
+      responses:
+        '200':
+          description: Plan deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
 
   /api/actuals:
     get:
       tags:
         - Training
       operationId: listActuals
-      summary: Trainingstage nach Datum absteigend abrufen
+      summary: Get training days in descending date order
       parameters:
         - name: limit
           in: query
@@ -144,13 +887,23 @@ paths:
             default: 30
             maximum: 100
         - $ref: '#/components/parameters/Offset'
+        - name: from
+          in: query
+          description: Inclusive lower date bound
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          description: Inclusive upper date bound
+          schema: { type: string, format: date }
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ActualPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -159,7 +912,7 @@ paths:
       tags:
         - Training
       operationId: createActual
-      summary: Trainingstag speichern
+      summary: Save a training day
       requestBody:
         required: true
         content:
@@ -168,7 +921,7 @@ paths:
               $ref: '#/components/schemas/DailyActuals'
       responses:
         '201':
-          description: Eintrag angelegt
+          description: Entry created
           content:
             application/json:
               schema:
@@ -188,11 +941,34 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
   '/api/actuals/{id}':
+    get:
+      tags:
+        - Training
+      operationId: getActual
+      summary: Get one training day belonging to the authenticated user
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Training day
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/ActualRow' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
     put:
       tags:
         - Training
       operationId: updateActual
-      summary: Trainingstag vollständig ersetzen
+      summary: Replace a training day
       parameters:
         - name: id
           in: path
@@ -207,7 +983,7 @@ paths:
               $ref: '#/components/schemas/DailyActuals'
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -232,7 +1008,7 @@ paths:
       tags:
         - Training
       operationId: deleteActual
-      summary: Trainingstag löschen
+      summary: Delete a training day
       parameters:
         - name: id
           in: path
@@ -241,7 +1017,7 @@ paths:
             type: integer
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -266,12 +1042,11 @@ paths:
       tags:
         - Training
       operationId: importActuals
-      summary: Trainingstage aus einem Backup importieren
+      summary: Import training days from a backup
       description: >-
-        merge aktualisiert oder ergänzt Einträge je Nutzer und Datum. replace löscht zuerst alle
-        Trainingstage des angemeldeten Nutzers. Der Import übernimmt user_id oder userId aus dem Eintrag
-        oder aus data. Einträge ohne Datum werden übersprungen. Mindestens ein gültiger Eintrag ist
-        erforderlich.
+        merge updates or adds entries by date in the signed-in account. replace replaces this account's
+        training days. Owner information in the backup is ignored. Entries without a date are skipped.
+        The limits are 8 MiB, 10,000 entries, and 256 KiB per entry.
       requestBody:
         required: true
         content:
@@ -292,9 +1067,10 @@ paths:
                   items:
                     $ref: '#/components/schemas/ImportItem'
                   minItems: 1
+                  maxItems: 10000
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -314,6 +1090,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: Import or entry exceeds the size limit
         '500':
           $ref: '#/components/responses/ServerError'
 
@@ -322,7 +1100,7 @@ paths:
       tags:
         - Training
       operationId: getWeightSeries
-      summary: Positive Morgengewichte chronologisch abrufen
+      summary: Get positive morning weights in chronological order
       parameters:
         - name: end
           in: query
@@ -341,11 +1119,11 @@ paths:
                   - all
             default: 30
             description: >-
-              Anzahl Tage einschließlich end, begrenzt auf 7 bis 180. Mit 0 oder all wird der gesamte
-              Verlauf abgerufen.
+              Number of days including end, limited to 7 through 180. Use 0 or all to retrieve the full
+              history.
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -360,17 +1138,17 @@ paths:
   /api/nutrition/summary:
     get:
       tags:
-        - Ernährung
+        - Nutrition
       operationId: getNutritionSummary
-      summary: Tageswerte und Sieben-Tage-Mittel abrufen
+      summary: Get daily values and the seven-day average
       description: >-
-        Das Mittel berücksichtigt nur Einträge mit positiver Makrosumme. P, C und F stehen für Protein,
-        Kohlenhydrate und Fett in Gramm.
+        The average includes only entries with a positive macro total. P, C, and F represent protein,
+        carbohydrates, and fat in grams.
       parameters:
         - $ref: '#/components/parameters/Date'
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -382,15 +1160,32 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /api/nutrition/estimate/config:
+    get:
+      tags: [Nutrition]
+      operationId: getNutritionEstimateConfig
+      summary: Check whether nutrition estimation is configured
+      responses:
+        '200':
+          description: Estimation availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [available]
+                properties:
+                  available: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /api/nutrition/estimate:
     post:
       tags:
-        - Ernährung
+        - Nutrition
       operationId: estimateNutrition
-      summary: Nährwerte aus Mahlzeiten schätzen lassen
+      summary: Estimate nutrition values from meals
       description: >-
-        Mindestens eine nicht leere Beschreibung ist erforderlich. Felder in nutrition haben Vorrang vor
-        gleichnamigen Feldern auf oberster Ebene.
+        At least one non-empty description is required. Fields in nutrition take precedence over fields
+        with the same names at the top level.
       requestBody:
         required: true
         content:
@@ -410,10 +1205,10 @@ paths:
                   $ref: '#/components/schemas/Meals'
               example:
                 nutrition:
-                  breakfast_desc: 200 g Naturjoghurt und eine Banane
+                  breakfast_desc: 200 g plain yogurt and one banana
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -427,18 +1222,29 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: JSON request exceeds 32 KiB
+        '429':
+          description: AI request limit reached
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Wait time in seconds
         '500':
           $ref: '#/components/responses/ServerError'
+        '503':
+          description: Nutrition estimation is not configured
 
   /api/measurements:
     get:
       tags:
-        - Messungen
+        - Measurements
       operationId: getMeasurements
-      summary: Körpermaße abrufen
+      summary: Get body measurements
       description: >-
-        Mit date enthält item die Messung oder null. Ohne date enthält items die Messungen absteigend
-        nach Datum.
+        With date, item contains the measurement or null. Without date, items contains measurements
+        sorted by date in descending order.
       parameters:
         - name: date
           in: query
@@ -457,7 +1263,7 @@ paths:
         - $ref: '#/components/parameters/Offset'
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -484,10 +1290,10 @@ paths:
           $ref: '#/components/responses/ServerError'
     post:
       tags:
-        - Messungen
+        - Measurements
       operationId: saveMeasurement
-      summary: Messung für einen Tag anlegen oder ersetzen
-      description: Fehlende Werte und leere Zeichenketten werden als null gespeichert.
+      summary: Create or replace a measurement for a day
+      description: Missing values and empty strings are stored as null.
       requestBody:
         required: true
         content:
@@ -496,7 +1302,7 @@ paths:
               $ref: '#/components/schemas/Measurement'
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -514,17 +1320,43 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  '/api/measurements/{date}':
+    delete:
+      tags:
+        - Measurements
+      operationId: deleteMeasurement
+      summary: Delete the authenticated user's measurement for a date
+      parameters:
+        - name: date
+          in: path
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Measurement deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
   /api/photos:
     get:
       tags:
-        - Fotos
+        - Photos
       operationId: listPhotos
-      summary: Fotometadaten eines Tages abrufen
+      summary: Get photo metadata for a day
       parameters:
         - $ref: '#/components/parameters/Date'
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -546,12 +1378,11 @@ paths:
   /api/photos/upload:
     post:
       tags:
-        - Fotos
+        - Photos
       operationId: uploadPhoto
-      summary: Anonymisiertes Foto speichern oder ersetzen
+      summary: Save or replace an anonymized photo
       description: >-
-        Maximal 12 MiB. Das Gesicht muss vor dem Upload unkenntlich gemacht werden. Der Server prüft nur
-        das Kennzeichen redacted.
+        JPEG or PNG, up to 12 MiB. The app obscures detected faces before upload.
       requestBody:
         required: true
         content:
@@ -578,7 +1409,7 @@ paths:
                   format: binary
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -592,66 +1423,56 @@ paths:
                     const: true
                   path:
                     type: string
-                    example: uploads/photos/google_123/2026-01-15/front.jpg
-                    description: Zum Abruf /api/ voranstellen.
+                    example: photos/42/content
+                    description: Prefix with /api/ to retrieve the photo and send the Google ID token.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A concurrent upload replaced this photo
+        '413':
+          description: File exceeds 12 MiB
+        '415':
+          description: JPEG or PNG required
         '500':
-          description: 'Datenbankfehler oder Uploadfehler, etwa bei Überschreiten des Größenlimits'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-            text/html:
-              schema:
-                type: string
-  '/api/uploads/photos/{userId}/{date}/{filename}':
+          $ref: '#/components/responses/ServerError'
+
+  /api/photos/{id}/content:
     get:
       tags:
-        - Fotos
+        - Photos
       operationId: downloadPhoto
-      summary: Gespeichertes Foto ohne Anmeldung abrufen
-      security: []
+      summary: Get a saved photo for the signed-in account
       parameters:
-        - name: userId
+        - name: id
           in: path
           required: true
           schema:
-            type: string
-        - name: date
-          in: path
-          required: true
-          schema:
-            type: string
-            format: date
-        - name: filename
-          in: path
-          required: true
-          schema:
-            type: string
-            example: front.jpg
+            type: integer
+            minimum: 1
       responses:
         '200':
-          description: Bilddatei
+          description: Image file
           content:
             image/jpeg: {}
             image/png: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
-          description: Datei nicht gefunden
+          description: Photo is not available in this account
 
   /api/checkin/status:
     get:
       tags:
         - Check-in
       operationId: getCheckinStatus
-      summary: Messung und verfügbare Fotoansichten prüfen
+      summary: Check the measurement and available photo views
       parameters:
         - $ref: '#/components/parameters/Date'
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -663,168 +1484,13 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
-  /api/checkin/review:
-    post:
+  /api/training/dashboard:
+    get: &trainingDashboard
       tags:
-        - Check-in
-      operationId: reviewCheckin
-      summary: Messungen und anonymisierte Fotos auswerten lassen
-      description: >-
-        date ist in der Query oder im JSON-Body erforderlich. Die Query hat Vorrang. Mindestens eine
-        Messung oder ein anonymisiertes Foto muss vorliegen. Die Auswertung erfolgt über OpenAI.
-      parameters:
-        - name: date
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                date:
-                  type: string
-                  format: date
-                note:
-                  type: string
-      responses:
-        '200':
-          description: Erfolgreich
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CheckinReview'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/ServerError'
-
-  /api/coach/chat:
-    post:
-      tags:
-        - Coach
-      operationId: sendCoachMessage
-      summary: Nachricht an den Coach senden
-      description: Ohne targetDate gilt der aktuelle UTC-Tag.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - message
-              properties:
-                message:
-                  type: string
-                  minLength: 1
-                targetDate:
-                  type: string
-                  format: date
-      responses:
-        '200':
-          description: Erfolgreich
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - reply
-                properties:
-                  reply:
-                    type: string
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/ServerError'
-
-  /api/coach/chat/history:
-    get:
-      tags:
-        - Coach
-      operationId: getChatHistory
-      summary: Letzte Nachrichten chronologisch abrufen
-      parameters:
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            default: 20
-      responses:
-        '200':
-          description: Erfolgreich
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - messages
-                properties:
-                  messages:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/ChatMessage'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/ServerError'
-
-  /api/coach/day-plan:
-    post:
-      tags:
-        - Coach
-      operationId: createDayPlan
-      summary: Tagesplan erstellen lassen
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - targetDate
-              properties:
-                targetDate:
-                  type: string
-                  format: date
-      responses:
-        '200':
-          description: Erfolgreich
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - plan
-                properties:
-                  plan:
-                    $ref: '#/components/schemas/DayPlan'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/ServerError'
-        '502':
-          $ref: '#/components/responses/InvalidPlan'
-
-  /api/coach/dashboard:
-    get:
-      tags:
-        - Coach
+        - Training
       operationId: getDashboard
-      summary: 'Trainingsphase, Ziele und letzte Messwerte abrufen'
-      description: Ohne gültiges Datum gilt der aktuelle UTC-Tag.
+      summary: 'Get the training phase, goals, and latest measurements'
+      description: If no valid date is provided, the current UTC date is used.
       parameters:
         - name: date
           in: query
@@ -834,7 +1500,7 @@ paths:
             format: date
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -844,8 +1510,8 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
-  /api/coach/masterplan:
-    get:
+  /api/training/masterplan:
+    get: &trainingMasterplanGet
       operationId: getMasterplan
       summary: Read the selected strategic plan as Markdown
       parameters:
@@ -872,7 +1538,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
-    put:
+    put: &trainingMasterplanPut
       operationId: saveMasterplan
       summary: Publish a new revision for the selected plan
       description: Each fenced JSON section replaces its structured field. Omitted fields are preserved. Free Markdown updates the strategy.
@@ -904,8 +1570,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/coach/masterplan/history:
-    get:
+  /api/training/masterplan/history:
+    get: &trainingMasterplanHistory
       operationId: listMasterplanHistory
       summary: List revisions of the selected plan newest first
       parameters:
@@ -938,15 +1604,15 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /api/coach/plans:
-    get:
+  /api/training/plans:
+    get: &trainingPlans
       tags:
-        - Coach
+        - Training
       operationId: listPlans
-      summary: Verfügbare Trainingspläne auflisten
+      summary: List available training plans
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -973,15 +1639,15 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /api/coach/plans/reload:
-    post:
+  /api/training/plans/reload:
+    post: &trainingPlansReload
       tags:
-        - Coach
+        - Training
       operationId: reloadPlans
-      summary: Trainingspläne auf dem Server neu laden
+      summary: Reload training plans on the server
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -1001,15 +1667,15 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
-  /api/coach/plan/selection:
-    get:
+  /api/training/plan/selection:
+    get: &trainingSelectionGet
       tags:
-        - Coach
+        - Training
       operationId: getPlanSelection
-      summary: Aktuelle Planauswahl abrufen
+      summary: Get the current plan selection
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -1025,11 +1691,11 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/ServerError'
-    post:
+    post: &trainingSelectionPost
       tags:
-        - Coach
+        - Training
       operationId: selectPlan
-      summary: Trainingsplan auswählen
+      summary: Select a training plan
       requestBody:
         required: true
         content:
@@ -1044,7 +1710,7 @@ paths:
                   minLength: 1
       responses:
         '200':
-          description: Erfolgreich
+          description: Success
           content:
             application/json:
               schema:
@@ -1063,16 +1729,84 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/ServerError'
+  /api/coach/dashboard:
+    get:
+      <<: *trainingDashboard
+      operationId: getDashboardLegacy
+      deprecated: true
+  /api/coach/masterplan:
+    get:
+      <<: *trainingMasterplanGet
+      operationId: getMasterplanLegacy
+      deprecated: true
+    put:
+      <<: *trainingMasterplanPut
+      operationId: saveMasterplanLegacy
+      deprecated: true
+  /api/coach/masterplan/history:
+    get:
+      <<: *trainingMasterplanHistory
+      operationId: listMasterplanHistoryLegacy
+      deprecated: true
+  /api/coach/plans:
+    get:
+      <<: *trainingPlans
+      operationId: listPlansLegacy
+      deprecated: true
+  /api/coach/plans/reload:
+    post:
+      <<: *trainingPlansReload
+      operationId: reloadPlansLegacy
+      deprecated: true
+  /api/coach/plan/selection:
+    get:
+      <<: *trainingSelectionGet
+      operationId: getPlanSelectionLegacy
+      deprecated: true
+    post:
+      <<: *trainingSelectionPost
+      operationId: selectPlanLegacy
+      deprecated: true
 components:
   securitySchemes:
     googleIdToken:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Google-ID-Token für die konfigurierte Client-ID. Die E-Mail-Adresse muss zugelassen sein.
+      description: Google ID token; enabled by default and disabled with GOOGLE_AUTH_ENABLED=false. The email must be allowlisted.
+    oidcUserAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: User-delegated access token for the exact MetricCore resource audience. MetricCore routes require metriccore:read or metriccore:write; Intervals routes require intervals:read or intervals:write. The signed groups claim must be allowlisted. ID tokens are not API credentials.
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: metriccore_session
+      description: Opaque HttpOnly MetricCore browser session cookie.
   parameters:
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
     Date:
       name: date
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+    FromDate:
+      name: from
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+    ToDate:
+      name: to
       in: query
       required: true
       schema:
@@ -1088,36 +1822,57 @@ components:
         default: 0
   responses:
     BadRequest:
-      description: Fehlende oder ungültige Eingaben
+      description: Missing or invalid input
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: 'Google-ID-Token fehlt, ist ungültig oder die E-Mail-Adresse ist nicht zugelassen'
+      description: 'Google ID token is missing or invalid, or the email address is not allowlisted'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
-      description: Eintrag nicht gefunden
+      description: Entry not found
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     ServerError:
-      description: Fehler im Backend oder beim externen Dienst
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    InvalidPlan:
-      description: Ungültige Modellantwort oder falsche Planversion. raw enthält die Originalantwort.
+      description: Backend or external service error
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    IntervalsProfile:
+      type: object
+      required: [id, ftp, weight]
+      properties:
+        id: { type: [string, integer] }
+        ftp: { type: number, exclusiveMinimum: 0 }
+        weight: { type: [number, 'null'], exclusiveMinimum: 0 }
+        indoor_ftp: { type: number }
+        power_zones: { type: array, items: {} }
+        power_zone_names: { type: array, items: { type: string } }
+        hr_zones: { type: array, items: {} }
+    PlannerWorkout:
+      type: object
+      required: [workout_id, original, xml]
+      properties:
+        workout_id: { type: string }
+        original: { type: object }
+        xml: { type: string }
+    ScheduledWorkout:
+      type: object
+      additionalProperties: false
+      required: [uid, date, workout_id, event_id]
+      properties:
+        uid: { type: string, pattern: '^[A-Za-z0-9._:-]{1,160}$' }
+        date: { type: string, format: date }
+        workout_id: { type: string, pattern: '^[A-Za-z0-9._:-]{1,160}$' }
+        event_id: { type: integer, minimum: 1 }
     Error:
       type: object
       required:
@@ -1181,7 +1936,7 @@ components:
           type: string
           format: date-time
     DailyActuals:
-      description: Der Server speichert das gesamte Tagesobjekt einschließlich zusätzlicher Felder.
+      description: The server stores the entire daily object, including additional fields.
       type: object
       required:
         - date
@@ -1200,7 +1955,7 @@ components:
           type: number
         morning_check:
           type: object
-          description: Subjektive Angaben des Morgenchecks. Nicht erhobene Werte werden weggelassen.
+          description: Subjective morning check-in details. Values that were not collected are omitted.
           properties:
             energy: { type: string, minLength: 1, maxLength: 500 }
             soreness: { type: string, minLength: 1, maxLength: 500 }
@@ -1236,7 +1991,7 @@ components:
                 - number
                 - 'null'
               readOnly: true
-              description: Beim Abruf aus Wiederholungen und Last berechnet.
+              description: Calculated from reps and load when retrieved.
             feels:
               type: object
             pump_notes:
@@ -1640,8 +2395,8 @@ components:
           $ref: '#/components/schemas/PhotoKind'
         path:
           type: string
-          example: uploads/photos/google_123/2026-01-15/front.jpg
-          description: Zum Abruf /api/ voranstellen.
+          example: photos/42/content
+          description: Prefix with /api/ to retrieve the photo and send the Google ID token.
         mime:
           type:
             - string
@@ -1747,214 +2502,8 @@ components:
                     $ref: '#/components/schemas/PhotoKind'
                   path:
                     type: string
-                    example: uploads/photos/google_123/2026-01-15/front.jpg
-                    description: Zum Abruf /api/ voranstellen.
-    Review:
-      type: object
-      additionalProperties: false
-      properties:
-        summary:
-          type: string
-        confidence:
-          type: string
-          enum:
-            - low
-            - medium
-            - high
-        measurements_used:
-          type: object
-          additionalProperties: false
-          properties:
-            current:
-              type:
-                - object
-                - 'null'
-              additionalProperties: false
-              properties:
-                date:
-                  type: string
-                weight_kg:
-                  type:
-                    - number
-                    - 'null'
-                waist_narrow_cm:
-                  type:
-                    - number
-                    - 'null'
-                navel_cm:
-                  type:
-                    - number
-                    - 'null'
-              required:
-                - date
-                - weight_kg
-                - waist_narrow_cm
-                - navel_cm
-            previous:
-              type:
-                - object
-                - 'null'
-              additionalProperties: false
-              properties:
-                date:
-                  type: string
-                weight_kg:
-                  type:
-                    - number
-                    - 'null'
-                waist_narrow_cm:
-                  type:
-                    - number
-                    - 'null'
-                navel_cm:
-                  type:
-                    - number
-                    - 'null'
-              required:
-                - date
-                - weight_kg
-                - waist_narrow_cm
-                - navel_cm
-            deltas:
-              type:
-                - object
-                - 'null'
-              additionalProperties: false
-              properties:
-                weight_kg:
-                  type:
-                    - number
-                    - 'null'
-                waist_narrow_cm:
-                  type:
-                    - number
-                    - 'null'
-                navel_cm:
-                  type:
-                    - number
-                    - 'null'
-              required:
-                - weight_kg
-                - waist_narrow_cm
-                - navel_cm
-          required:
-            - current
-            - previous
-            - deltas
-        photo_observations:
-          type: array
-          items:
-            type: string
-          minItems: 0
-          maxItems: 10
-        physique_trends:
-          type: array
-          items:
-            type: string
-          minItems: 0
-          maxItems: 8
-        roadbike_performance_implications:
-          type: array
-          items:
-            type: string
-          minItems: 0
-          maxItems: 8
-        next_week_actions:
-          type: object
-          additionalProperties: false
-          properties:
-            training:
-              type: array
-              items:
-                type: string
-              minItems: 1
-              maxItems: 10
-            nutrition:
-              type: array
-              items:
-                type: string
-              minItems: 0
-              maxItems: 10
-            recovery:
-              type: array
-              items:
-                type: string
-              minItems: 0
-              maxItems: 8
-          required:
-            - training
-            - nutrition
-            - recovery
-        risks_or_flags:
-          type: array
-          items:
-            type: string
-          minItems: 0
-          maxItems: 8
-      required:
-        - summary
-        - confidence
-        - measurements_used
-        - photo_observations
-        - physique_trends
-        - roadbike_performance_implications
-        - next_week_actions
-        - risks_or_flags
-    CheckinReview:
-      type: object
-      required:
-        - ok
-        - date
-        - used
-        - review
-      properties:
-        ok:
-          type: boolean
-          const: true
-        date:
-          type: string
-          format: date
-        used:
-          type: object
-          required:
-            - model
-            - photos_count
-            - measurements_present
-            - previous_measurement_present
-          properties:
-            model:
-              type: string
-            photos_count:
-              type: integer
-            measurements_present:
-              type: boolean
-            previous_measurement_present:
-              type: boolean
-        review:
-          anyOf:
-            - $ref: '#/components/schemas/Review'
-            - type: object
-              required:
-                - raw_text
-              properties:
-                raw_text:
-                  type: string
-    ChatMessage:
-      type: object
-      required:
-        - id
-        - role
-        - content
-        - created_at
-      properties:
-        id:
-          type: integer
-        role:
-          type: string
-        content:
-          type: string
-        created_at:
-          type: string
+                    example: photos/42/content
+                    description: Prefix with /api/ to retrieve the photo and send the Google ID token.
     DayPlan:
       type: object
       additionalProperties: false
@@ -2293,6 +2842,7 @@ components:
           type:
             - object
             - 'null'
+          description: The masterplan's goals.performance. The optional competitions display convention is an array of objects with non-empty name, ISO date, and optional sport (bike or gym). The server preserves this field without enforcing its shape; the Plan tab skips invalid entries.
         override:
           type:
             - object

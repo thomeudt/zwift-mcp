@@ -85,8 +85,9 @@
 
 - MetricCore speichert pro Nutzer und Datum den zuletzt geschriebenen vollständigen Plan.
   Die API nutzt `PUT /api/daily-plans/{date}` und `GET` für Datum oder Zeitraum.
-  Es gibt keine Versionshistorie. Die bestehende Generierung über
-  `/api/coach/day-plan` bleibt davon unabhängig.
+  Es gibt keine Versionshistorie. Tagespläne werden von externen Agenten erstellt.
+  Jeder `gym.targets`-Eintrag beschreibt einen Satztyp; Top- und Backoff-Sätze
+  werden getrennt gespeichert.
 - Beim Vergleich zählen Übungen mit gleichem Namen nach Entfernen äußerer
   Leerzeichen und Vereinheitlichen der Großschreibung zusammen. Eindeutige
   Satzangaben wie `4` oder `3x8–10` ergeben eine Zielanzahl. Freitext bleibt

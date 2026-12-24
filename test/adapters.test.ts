@@ -1,7 +1,9 @@
 import { it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import nock from 'nock';
 import { Intervals, importedRide } from '../src/adapters/intervals.js';
 import { MetricCore } from '../src/adapters/metriccore.js';
+import { dailyPlan } from '../src/engine/dailyPlan.js';
 import { config } from './config.js';
 
 const date = '2026-03-10';
@@ -22,6 +24,40 @@ const authorization = { authorization: 'Bearer upstream-access' };
 const api = () => nock(config.METRICCORE_BASE_URL, { reqheaders: authorization });
 const connected = (scope: nock.Scope) =>
   scope.get('/api/integrations/intervals/config').reply(200, { connected: true });
+
+it('uses training routes for dashboard and masterplan, preserving conflict errors', async () => {
+  const revision = { plan_id: 'p1', expected_version: 1, markdown: 'Updated strategy' };
+  const scope = api()
+    .get('/api/training/dashboard?date=2026-03-10')
+    .reply(200, { snapshot: { ftp_target: 250 }, performance_goals: { competitions: [] } })
+    .get('/api/training/masterplan?section=goals')
+    .reply(200, { markdown: 'goals' })
+    .get('/api/training/masterplan/history?limit=5&offset=0')
+    .reply(200, { items: [] })
+    .put('/api/training/masterplan', revision)
+    .reply(409, { error: 'conflict' });
+  expect(await metric.dashboard(date)).toMatchObject({ snapshot: { ftp_target: 250 } });
+  expect(await metric.masterplan('goals')).toEqual({ markdown: 'goals' });
+  expect(await metric.masterplanHistory(5, 0)).toEqual({ items: [] });
+  await expect(metric.saveMasterplan(revision)).rejects.toThrow(
+    'Masterplan version or selection changed',
+  );
+  scope.done();
+});
+
+it('provides actionable set-type errors without exposing other upstream errors', async () => {
+  const plan = dailyPlan.parse(JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')));
+  const rule =
+    'Each gym.targets entry must describe one set type. Split top and backoff sets or different set schemes into separate entries.';
+  const scope = api()
+    .put('/api/daily-plans/' + plan.date)
+    .reply(400, { error: rule })
+    .put('/api/daily-plans/' + plan.date)
+    .reply(400, { error: 'internal detail' });
+  await expect(metric.savePlan(plan)).rejects.toThrow(rule);
+  await expect(metric.savePlan(plan)).rejects.toThrow('Invalid daily plan.');
+  scope.done();
+});
 
 it('uses MetricCore for per-user Intervals configuration and ride import without identity headers', async () => {
   const calls = connected(api())
