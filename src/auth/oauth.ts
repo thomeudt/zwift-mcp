@@ -104,7 +104,7 @@ export function oauth(
       if (auth.resource !== resource || !allowed(uri, c)) throw Error();
       const uris =
         staticClient(id)?.redirect_uris ??
-        (id.startsWith('https://') ? await cimd(id, store) : store.get<string[]>('clients', id));
+        (id.startsWith('https://') ? await cimd(id, store, c) : store.get<string[]>('clients', id));
       if (!uris?.includes(uri)) throw Error();
       const state = random(),
         verifier = random(),
