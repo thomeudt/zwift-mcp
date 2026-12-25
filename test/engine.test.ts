@@ -52,11 +52,11 @@ it('uses full 30-second rolling averages across step boundaries', () => {
     name: 'Transition',
     steps: [
       { type: 'steady', sec: 30, power: 0.5 },
-      { type: 'intervals', repeat: 1, on: { sec: 15, power: 1 }, off: { sec: 15, power: 1 } },
+      { type: 'intervals', repeat: 1, on: { sec: 15, power: 1 }, off: { sec: 15, power: 0.5 } },
     ],
   });
   const expected =
-    (Array.from({ length: 31 }, (_, i) => ((30 - i) * 0.5 + i) / 30).reduce(
+    (Array.from({ length: 31 }, (_, i) => (15 + Math.min(i, 15) * 0.5) / 30).reduce(
       (sum, p) => sum + p ** 4,
       0,
     ) /
