@@ -93,6 +93,12 @@
   Kontos laufen innerhalb der Instanz nacheinander. MCP verwendet für Actuals
   atomare serverseitige Teilupdates; andere Clients ohne Versionsprüfung können
   weiterhin neuere Änderungen überschreiben.
+- MetricCore validiert neu geschriebene bekannte Mengen als nichtnegativ,
+  Schlaf als 0–24 Stunden und RPE als 0–10. Fehlende Werte und leere Teilsätze
+  bleiben möglich; unveränderte historische Werte und Backup-Restores bleiben
+  erhalten. MCP zeigt unterstützte feldbezogene Validierungsfehler an. Die
+  gemeinsame Schnittstellenprüfung läuft in MetricCore-CI gegen den aktuellen
+  MCP-`main` mit isolierter SQLite-Datenbank und synthetischen Konten.
 - Masterplan-Lesezugriffe und das Dashboard können beim ersten Zugriff einen
   initialen Snapshot in MetricCore anlegen. Die entsprechenden MCP-Tools sind
   deshalb nicht als `readOnly` annotiert, ändern aber keine Planinhalte.

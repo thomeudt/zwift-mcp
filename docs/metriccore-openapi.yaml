@@ -850,7 +850,7 @@ paths:
     put:
       operationId: saveDailyPlan
       summary: Create or replace the authenticated user's complete plan for the matching date
-      description: Each gym.targets entry describes one homogeneous set type. Split top and backoff sets or distinct set schemes into separate entries. Rest-pause clusters remain one set type. Existing saved plans remain readable.
+      description: Each gym.targets entry describes one homogeneous set type. Split top and backoff sets or distinct set schemes into separate entries. Rest-pause clusters remain one set type. New ride duration, power, cadence and nutrition targets must be non-negative; RPE must be 0–10. Zero remains a valid placeholder. Existing invalid values may be retained unchanged.
       parameters:
         - $ref: '#/components/parameters/DailyPlanIfMatch'
       requestBody:
@@ -988,7 +988,7 @@ paths:
         - Training
       operationId: createActual
       summary: Save a training day
-      description: Rejects a new entry when this user already has an entry on that date.
+      description: Rejects duplicate dates and invalid known numeric values. Sleep must be 0–24 hours and RPE 0–10; known quantities must be non-negative. Missing, null and empty values remain available for incomplete records.
       requestBody:
         required: true
         content:
@@ -1032,8 +1032,9 @@ paths:
         Nested objects merge and arrays replace. Gym volume is computed, not
         writable via this endpoint. With append=true, changes.gym.sets
         is appended atomically. Creates the day if absent. Existing duplicate
-        rows or invalid legacy data are not changed and return 409. Appends
-        are not idempotent and must not be blindly retried.
+        rows or malformed or incompatible legacy data are not changed and return 409. Appends
+        are not idempotent and must not be blindly retried. Known numeric values
+        are validated on change; unchanged legacy values remain available.
       parameters:
         - in: path
           name: date
@@ -1101,6 +1102,8 @@ paths:
         Send the quoted revision from the last read in If-Match to reject stale
         replacements. Omitting it preserves legacy unconditional behavior and
         cannot prevent lost updates. A date change cannot create a duplicate.
+        New known numeric values are validated; unchanged legacy values may
+        remain. Invalid legacy values require a guarded update even without If-Match.
       parameters:
         - name: id
           in: path
@@ -1195,6 +1198,7 @@ paths:
       description: >-
         merge updates or adds entries by date in the signed-in account. replace replaces this account's
         training days. Owner information in the backup is ignored. Entries without a date are skipped.
+        Historical values are restored without the normal numeric validation.
         The limits are 8 MiB, 10,000 entries, and 256 KiB per entry.
       requestBody:
         required: true
@@ -1442,7 +1446,7 @@ paths:
         - Measurements
       operationId: saveMeasurement
       summary: Create or replace a measurement for a day
-      description: Missing values and empty strings are stored as null.
+      description: Missing values and empty strings are stored as null. New dates must be valid and numeric measurements non-negative; unchanged historical values may be retained.
       requestBody:
         required: true
         content:

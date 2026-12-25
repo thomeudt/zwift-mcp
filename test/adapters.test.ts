@@ -49,6 +49,26 @@ it('provides actionable set-type errors without exposing other upstream errors',
   scope.done();
 });
 
+it('reports safe field-level validation errors and hides unrelated upstream details', async () => {
+  const scope = api()
+    .patch('/api/actuals/by-date/' + date)
+    .reply(400, { error: 'Invalid value at ride.RPE' })
+    .patch('/api/actuals/by-date/' + date)
+    .reply(400, { error: 'Invalid value at gym.sets[].reps' })
+    .patch('/api/actuals/by-date/' + date)
+    .reply(400, { error: 'sensitive internal detail' });
+  await expect(metric.write(date, { ride: { RPE: 11 } })).rejects.toThrow(
+    'Invalid value at ride.RPE',
+  );
+  await expect(
+    metric.write(date, { gym: { sets: [{ exercise: 'Row', reps: -1 }] } }),
+  ).rejects.toThrow('Invalid value at gym.sets[].reps');
+  await expect(metric.write(date, { ride: { RPE: 11 } })).rejects.toThrow(
+    'Invalid training update. Check its fields.',
+  );
+  scope.done();
+});
+
 it('reads revisions separately and saves only with the supplied expected revision', async () => {
   const plan = dailyPlan.parse(JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')));
   const scope = api()
