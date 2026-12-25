@@ -55,6 +55,23 @@ export function register(ctx: Context) {
     messages: [{ role: 'user' as const, content: { type: 'text' as const, text } }],
   });
   server.registerPrompt(
+    'planning_interview',
+    {
+      description:
+        'Start a structured, consent-based initial planning or plan-change conversation.',
+      argsSchema: {
+        request: z.string().max(2000).optional().describe('The user’s planning request.'),
+      },
+    },
+    (x) =>
+      prompt(
+        'Call start_planning_interview first; do not specify mode unless the user explicitly chose it. ' +
+          'Follow its guide, use the known information without inventing facts, and ask about missing topics one at a time. ' +
+          'Do not save without explicit approval.' +
+          (x.request ? ` User request: ${x.request}` : ''),
+      ),
+  );
+  server.registerPrompt(
     'z2_session',
     {
       description: 'Build an endurance ride.',

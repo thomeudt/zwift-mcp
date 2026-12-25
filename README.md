@@ -2,7 +2,7 @@
 
 Connect Claude and ChatGPT to your training over Streamable HTTP. Build Zwift
 workouts, schedule them via Intervals.icu, and manage rides, strength training,
-and daily records in MetricCore. The 28 tools enabled by default are available at
+and daily records in MetricCore. The 29 tools enabled by default are available at
 `https://<your-domain>/mcp`.
 
 ## Setup
@@ -175,15 +175,15 @@ provider revokes authorization.
 - “Import my latest Zwift ride into today's training record and show the changes.”
 - “Compare my dashboard FTP target with my working FTP.”
 
-| Area             | Tools                                                                                                                  |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Workouts         | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                                                  |
-| Rides            | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load`                               |
-| Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                                                   |
-| Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                                                          |
-| Daily planning   | `propose_daily_plan`, `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `move_daily_plan`, `compare_daily_plan` |
-| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                                                  |
-| MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`                                           |
+| Area             | Tools                                                                                                                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workouts         | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                                                                              |
+| Rides            | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load`                                                           |
+| Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                                                                               |
+| Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                                                                                      |
+| Daily planning   | `start_planning_interview`, `propose_daily_plan`, `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `move_daily_plan`, `compare_daily_plan` |
+| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                                                                              |
+| MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`                                                                       |
 
 `workout_build` accepts `name`, `steps`, and an optional `description`. A 10-minute
 step at 70% of FTP and 90 rpm looks like
@@ -208,6 +208,73 @@ Clients that support MCP resources can read `zwift://athlete/zones`,
 `z2_session`, `post_ride`, and `weekly_review`.
 
 ## Daily plans and plan-versus-actual comparison
+
+### Structured planning interview
+
+Call `start_planning_interview` before initial planning or a plan change. Omit
+`mode` unless the user chose one; a neutral template or an empty macrocycle
+selects `initial`, while an existing macrocycle selects `change`. If the
+masterplan is unavailable, the mode remains undecided. The result contains
+known information with sources, prioritized missing topics, unavailable sources,
+and a guide. Template values are never presented as personal facts. The
+`planning_interview` prompt is optional: the tool works without prompt support.
+
+The tool only issues GET requests. MetricCore currently initializes a missing
+masterplan version snapshot when its masterplan is first read, so this GET can
+have that backend-side persistence effect even though the interview makes no
+write request. Intervals data covers cycling activities; MetricCore actuals
+provide separately recorded gym session counts. These are not a combined
+training-hour total.
+
+Examples (the agent should ask only what remains unknown):
+
+**Initial planning**
+
+> User: Ich möchte mit einem Rad- und Gym-Plan anfangen.
+>
+> Agent: Ich sehe noch keinen persönlichen Plan. Deine vorhandenen Daten
+> zeigen [bekannte Trainingsdaten mit Zeitraum]. Stimmt das? Was ist dein
+> wichtigstes Ziel und wie sollen Rad und Gym gewichtet werden?
+>
+> User: Ein Radrennen ist mir wichtiger, Gym zweimal pro Woche.
+>
+> Agent: Gibt es feste Termine oder Wettkämpfe?
+
+After the remaining answers, the agent summarizes goals, constraints and
+assumptions for confirmation, shows the proposed masterplan changes without
+raw JSON, and saves only after explicit approval. It then discusses the first
+week and proposes individual days with `propose_daily_plan`.
+
+**Two weeks with less time**
+
+> User: Ich habe zwei Wochen weniger Zeit.
+>
+> Agent: Bekannt sind [relevante Phase und Wochenumfang]. Stimmt das?
+> Für welche zwei Wochen gilt die Änderung?
+>
+> User: Vom 1. bis 14. Juni.
+>
+> Agent: Was soll in dieser Zeit unbedingt bleiben?
+
+The agent checks saved daily plans in that period, identifies conflicts, and
+discusses the smallest suitable changes. A temporary change need not revise the
+masterplan; it is not applied without approval.
+
+**New season goal**
+
+> User: Ich habe ein neues Saisonziel: ein Rennen im September.
+>
+> Agent: Dein aktueller Plan enthält [bekannte Ziele und Phase]. Stimmt das?
+> An welchem Tag ist das Rennen?
+>
+> User: Am 12. September.
+>
+> Agent: Was aus dem bisherigen Plan soll unbedingt bleiben?
+
+After confirming the summary, the agent explains the old and new plan and
+why a new masterplan version is appropriate. `save_masterplan` requires the
+read plan ID and version and the user's explicit consent; on conflict, reread
+and compare rather than overwrite.
 
 An external agent creates a `DAY_PLAN v1` and stores it by account and date in
 MetricCore through `PUT /api/daily-plans/{date}`.

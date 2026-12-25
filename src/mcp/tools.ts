@@ -7,6 +7,7 @@ import { adapter as strava } from '../adapters/strava.js';
 import { adapter as zwift } from '../adapters/zwiftUnofficial.js';
 import { dailyPlan } from '../engine/dailyPlan.js';
 import { proposePlan, proposalText } from '../engine/planProposal.js';
+import { startPlanningInterview } from '../engine/planningInterview.js';
 import { planAppUri } from './planAppResource.js';
 import { workout } from '../engine/workout.js';
 import { serialize, type Context } from './context.js';
@@ -98,7 +99,9 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
                 text:
                   name === 'propose_daily_plan'
                     ? proposalText(result as Awaited<ReturnType<typeof proposePlan>>)
-                    : summary(name, result),
+                    : name === 'start_planning_interview'
+                      ? JSON.stringify(result)
+                      : summary(name, result),
               },
             ],
           };
@@ -223,6 +226,24 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   const revision = z.int().min(1).max(2147483647);
   add(
+    'start_planning_interview',
+    'Start a stateless, read-only planning interview. Call this first for initial planning or a plan change. Omit mode when the user has not specified it; the tool chooses from the existing plan when possible. Use known, missing and guide to converse before proposing or saving. No write is performed by this tool.',
+    {
+      mode: z
+        .enum(['initial', 'change'])
+        .optional()
+        .describe('Only specify when the user explicitly chose initial planning or a change.'),
+      request: z
+        .string()
+        .trim()
+        .min(1)
+        .max(2000)
+        .optional()
+        .describe('The user’s change request in their own words, if given.'),
+    },
+    (input) => startPlanningInterview({ metric, api, today }, input),
+  );
+  add(
     'get_masterplan',
     'Read the selected strategic plan as Markdown. Optionally select a section such as strategy, goals, or training.macrocycle and a historical version.',
     { section: z.string().min(1).max(128).optional(), version: revision.optional() },
@@ -230,7 +251,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_masterplan',
-    'Publish a new revision of the selected strategic plan. Read get_masterplan first and pass its plan_id and version as expected_version. Optionally pass the next version. Preserve omitted sections; each submitted fenced JSON section replaces its field. Free Markdown updates strategy. Changes feed the training dashboard.',
+    'Only after explicit user approval, publish a new revision of the selected strategic plan. First show a concise before/after/why summary without raw JSON. Read get_masterplan and pass its plan_id and version as expected_version. On conflict reread and show differences, never overwrite. Preserve undiscussed sections; each submitted fenced JSON section replaces its field. For initial planning set meta.template to false. Health information may be saved only with consent. Free Markdown updates strategy. Changes feed the training dashboard.',
     {
       plan_id: z.string().min(1).max(256),
       expected_version: revision.max(2147483646),
@@ -301,7 +322,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'move_daily_plan',
-    'Move a daily plan or explicitly swap it with a destination plan. First read both dates with get_daily_plan, then provide the source revision and targetRevision (0 means no destination plan). Set swap true only when the user explicitly requests a swap. On conflict reread both plans, show differences and reapply the requested change. This does not move workouts in Intervals.icu or Zwift.',
+    'Move a daily plan or explicitly swap it with a destination plan only after explicit user consent. First read both dates with get_daily_plan, then provide the source revision and targetRevision (0 means no destination plan). Never change past days. Set swap true only when the user explicitly requests a swap. On conflict reread both plans, show differences and reapply the requested change. This does not move workouts in Intervals.icu or Zwift.',
     {
       date: date.describe('Source date.'),
       destination: date.describe('Destination date.'),

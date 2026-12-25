@@ -210,7 +210,16 @@ it.each(['DCR', 'CIMD'])(
           },
         },
       });
-      expect(tools).toHaveLength(28);
+      expect(tools).toHaveLength(29);
+      expect(
+        tools.find((t) => t.name === 'start_planning_interview')?.annotations?.readOnlyHint,
+      ).toBe(true);
+      expect(
+        (await client.listPrompts()).prompts.some((item) => item.name === 'planning_interview'),
+      ).toBe(true);
+      expect(JSON.stringify(await client.getPrompt({ name: 'planning_interview' }))).toContain(
+        'start_planning_interview',
+      );
       const proposalTool = tools.find((t) => t.name === 'propose_daily_plan');
       expect(proposalTool?.annotations?.readOnlyHint).toBe(true);
       expect(proposalTool?._meta?.ui).toEqual({
@@ -268,6 +277,35 @@ it.each(['DCR', 'CIMD'])(
       });
       expect(JSON.stringify(proposal.content)).toContain('Nichts gespeichert');
       proposalReads.done();
+      const interviewReads = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+      })
+        .get('/api/training/masterplan')
+        .query(true)
+        .reply(200, {
+          plan_id: 'p1',
+          version: 1,
+          label: 'Template',
+          created_at: '2026-03-01',
+          markdown:
+            '```json metriccore:meta\n{"template":true}\n```\n\n```json metriccore:goals\n{}\n```\n\n```json metriccore:training\n{"macrocycle":[]}\n```',
+        })
+        .get('/api/planner/ftp')
+        .reply(200, { reference_ftp: null, working_ftp: null })
+        .get('/api/integrations/intervals/config')
+        .twice()
+        .reply(200, { connected: false })
+        .get('/api/actuals')
+        .query(true)
+        .reply(200, { items: [], pagination: { hasMore: false, nextOffset: null } });
+      const interview = await client.callTool({ name: 'start_planning_interview', arguments: {} });
+      expect(interview.isError).not.toBe(true);
+      expect(interview.structuredContent).toMatchObject({
+        mode: 'initial',
+        known: { masterplan: { template: true } },
+      });
+      expect(JSON.stringify(interview.content)).toContain('missing');
+      interviewReads.done();
       const rule =
         'Each gym.targets entry must describe one set type. Split top and backoff sets or different set schemes into separate entries.';
       const rejectedPlan = nock(config.METRICCORE_BASE_URL, {
@@ -416,7 +454,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 28 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 29 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],
