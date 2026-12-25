@@ -2,7 +2,7 @@
 
 Connect Claude and ChatGPT to your training over Streamable HTTP. Build Zwift
 workouts, schedule them via Intervals.icu, and manage rides, strength training,
-and daily records in MetricCore. The 27 tools enabled by default are available at
+and daily records in MetricCore. The 28 tools enabled by default are available at
 `https://<your-domain>/mcp`.
 
 ## Setup
@@ -51,7 +51,8 @@ npm run build
 npm start
 ```
 
-`npm run dev` starts the TypeScript watcher. `npm run check` runs ESLint with
+Run `npm run build` before `npm run dev` to generate the MCP App resource;
+rebuild after changing the app. `npm run dev` starts the TypeScript watcher. `npm run check` runs ESLint with
 zero warnings allowed, Prettier, the TypeScript checker, and Vitest. The
 integration test needs a temporary loopback port. Use `npm run lint:fix` and
 `npm run format` to apply automatic fixes.
@@ -174,15 +175,15 @@ provider revokes authorization.
 - “Import my latest Zwift ride into today's training record and show the changes.”
 - “Compare my dashboard FTP target with my working FTP.”
 
-| Area             | Tools                                                                                            |
-| ---------------- | ------------------------------------------------------------------------------------------------ |
-| Workouts         | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                            |
-| Rides            | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load`         |
-| Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                             |
-| Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                                    |
-| Daily planning   | `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `move_daily_plan`, `compare_daily_plan` |
-| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                            |
-| MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`                     |
+| Area             | Tools                                                                                                                  |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Workouts         | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                                                  |
+| Rides            | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load`                               |
+| Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                                                   |
+| Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                                                          |
+| Daily planning   | `propose_daily_plan`, `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `move_daily_plan`, `compare_daily_plan` |
+| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                                                  |
+| MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`                                           |
 
 `workout_build` accepts `name`, `steps`, and an optional `description`. A 10-minute
 step at 70% of FTP and 90 rpm looks like
@@ -218,7 +219,11 @@ plans against the separately stored `actuals` records. [OpenAPI specification](d
 1. Use `get_daily_plan` before creating or modifying a plan. A successful
    response with `plan: null` and `revision: 0` means the date has no saved plan.
    Resolve any read error before replacing a plan.
-2. Save the complete agreed plan with `save_daily_plan`. Use `planned` for a new
+2. Call `propose_daily_plan` with the complete plan, the revision from the read,
+   and a short reason. The proposal does not write. The user can adjust the card
+   and save it; the agent must not save it a second time. Without a supported
+   app host, show the text proposal and ask for explicit consent before calling
+   `save_daily_plan`. Use `planned` for a new
    plan and explicitly provide `revision: 0`. For an edit, carry forward unchanged
    fields, set `status` to `updated`, and provide the revision returned by the read.
    Revisions are separate from the plan, never part of `DAY_PLAN v1`.
@@ -235,6 +240,27 @@ registered, what the coaching workflow uses, and what the deployed installation
 can reach.
 
 ### API and deployment
+
+The bundled MCP App needs no additional environment variables. Build the image
+normally; the HTML resource is included and makes no direct network requests.
+The connector must allow app tool calls for the card to read and save plans.
+The card checks the current revision when opened. A conflict requires a new
+proposal; an uncertain save is checked but is never automatically retried.
+Comparison looks back 180 days and prefers the latest matching gym session type,
+then the session with the most matching exercise names.
+
+Manual connector checks after deployment:
+
+- Claude web and iOS: reconnect or refresh tools, request a proposal for a
+  test date, edit a field, verify nothing changes before saving, then save and
+  reread the plan. Check dark mode, keyboard access, and an outdated proposal.
+- ChatGPT web: perform the same read/propose/edit/save/reread flow. If the host
+  does not render the app, verify the text fallback and explicit consent flow.
+- For both, check that a conflict never overwrites newer data and that
+  “Im Chat ändern” transfers the draft without saving.
+
+Host support and confirmations can vary by client version. Test with a
+non-production account and synthetic data before use with real plans.
 
 On first setup, back up the MetricCore database, install the backend dependencies
 with `npm ci`, and start the backend. It creates `daily_plans` automatically.
