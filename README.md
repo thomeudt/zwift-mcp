@@ -437,6 +437,10 @@ in `goals.performance.bike.ftp_target_W`. Set a general weight target in
 `goals.long_term_weight_goal_kg`. The dashboard reports an active phase only
 when the selected date falls within its range.
 
+## Security
+
+Use the private reporting process described in the [security policy](SECURITY.md).
+
 ## License
 
 [MIT](LICENSE)

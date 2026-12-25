@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest an enhancement or new capability
+title: '[Feature]: '
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe the user problem before proposing an implementation.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: User problem
+      description: What would you like to accomplish, and why is it difficult today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior and, if relevant, the MCP tool or endpoint.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Which workarounds or other approaches have you considered?
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add examples, screenshots, or references that help explain the request.
+    validations:
+      required: false
