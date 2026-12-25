@@ -38,15 +38,32 @@
 
 ## Workouts und Fahrten
 
-- Initialisierung der beiden per-user FTP-Werte beim ersten Profil- oder
-  Skalierungsbedarf erfolgt über MetricCore. Die Rad-Sporteinstellung `Ride.ftp`
-  aus dem MetricCore-Intervals-Proxy ist maßgeblich. Eine separate
-  Indoor-FTP bleibt unverändert. Die Zonengrenzen gelten als Prozent der FTP.
-- Rampen enthalten beide Endpunkte. Bei einer Sekunde zählt der Anfangswert.
-  Freie Abschnitte zählen zur Dauer und mangels Zielwert mit null Leistung zur
-  Schätzung. IF und TSS beziehen sich auf das ausgegebene Profil in FTP-Anteilen.
-- Derselbe Inhalt am selben Kalendertag erhält pro Konto dieselbe UID. Neuplanung
-  berücksichtigt nur spätere Tage mit weiterhin passender Event-ID und UID.
+- Profil und Zonen lesen gespeicherte FTP-Werte ohne Schreibzugriff. Fehlende
+  Werte werden nur für die Antwort aus `Ride.ftp` abgeleitet; sie können sich
+  ändern, bis ein schreibender Vorgang sie in MetricCore initialisiert. Eine
+  separate Indoor-FTP bleibt unverändert. Die Zonengrenzen gelten als Prozent
+  der Working FTP.
+- Workout-Eingaben sind Anteile der Working FTP. Bei `rescale=true` multipliziert
+  MCP sie mit `working_ftp / reference_ftp` und rundet auf drei Nachkommastellen:
+  Die ZWO-Zielwerte beziehen sich damit auf die Reference FTP in Zwift. Bei
+  `rescale=false` bleiben die Anteile unverändert; die aufrufende Person muss
+  selbst sicherstellen, dass Zielgerät und Eingabebasis zusammenpassen.
+- IF und TSS sind Schätzungen anhand der geplanten Zielwerte, keine gemessenen
+  Fahrtdaten. Rampen enthalten beide Endpunkte; bei einer Sekunde zählt der
+  Anfangswert. Über sämtliche Schritte hinweg werden sekündliche Zielwerte in
+  vollständigen gleitenden 30-Sekunden-Fenstern gemittelt. Die vierte Wurzel
+  des mittleren Wertes der vierten Potenzen dieser Mittel ergibt den geschätzten
+  IF. TSS ist `Dauer_in_Stunden * IF² * 100`. Bei Skalierung werden die
+  gerundeten ZWO-Zielwerte zur Berechnung wieder auf die Working FTP bezogen;
+  ohne Skalierung gelten die Eingabeanteile als Berechnungsbasis. Die Näherung
+  garantiert keine Übereinstimmung mit einem bestimmten Anbieter.
+- Freie Abschnitte zählen zur Dauer, ihre Leistung ist aber unbekannt. Sobald
+  ein Workout freie Abschnitte enthält oder kürzer als 30 Sekunden ist, sind
+  `IF` und `TSS` ausdrücklich `null` statt Zahlen. Das ist eine bewilligte
+  Änderung des bisherigen Ausgabeformats; Clients müssen `null` behandeln.
+- Derselbe Inhalt am selben Kalendertag erhält pro Konto dieselbe UID. Automatische
+  FTP-Neuplanung ist deaktiviert; ein erneuter Upload mit gleicher UID kann manuelle
+  Änderungen am vorhandenen Intervals-Event überschreiben.
   Ein geänderter Name erzeugt ein eigenes Workout. „Heute“ verwendet `TZ`,
   die Woche beginnt montags. intervals.icu erhält lokale Mitternacht.
 - Die [intervals.icu-API](https://intervals.icu/api-docs.html) liefert gewichtete
@@ -68,12 +85,17 @@
   Die Entkopplung ist ein Näherungswert für die Pulsdrift.
 - Ein Trainingstag pro Datum. `offset` zählt Einträge vor der Datumsfilterung.
   Bei einer Fahrt haben explizite Änderungen Vorrang vor importierten Werten.
-  Ausgelassene Felder bleiben erhalten. Nur `gym.volume_kg` wird vor dem PUT entfernt.
+  Ausgelassene Felder bleiben erhalten. `gym.volume_kg` kann bei atomaren
+  serverseitigen Teilupdates nicht direkt gesetzt werden.
 - `gym_append_sets` hängt Sätze an und setzt standardmäßig `done=true`. Jeder
   Aufruf fügt die Sätze erneut hinzu. `log_write` eignet sich für Korrekturen und
   ersetzt ausdrücklich angegebene Arrays vollständig. Schreibvorgänge desselben
-  Kontos laufen innerhalb der Instanz nacheinander. Gleichzeitige Änderungen
-  direkt in MetricCore zwischen GET und PUT können überschrieben werden.
+  Kontos laufen innerhalb der Instanz nacheinander. MCP verwendet für Actuals
+  atomare serverseitige Teilupdates; andere Clients ohne Versionsprüfung können
+  weiterhin neuere Änderungen überschreiben.
+- Masterplan-Lesezugriffe und das Dashboard können beim ersten Zugriff einen
+  initialen Snapshot in MetricCore anlegen. Die entsprechenden MCP-Tools sind
+  deshalb nicht als `readOnly` annotiert, ändern aber keine Planinhalte.
 - Die HTTP-Tests verwenden synthetische Antworten anhand der Spezifikationen.
   Es wurden keine privaten Trainingsdaten aufgezeichnet. Live-Anmeldung,
   Geräte-Synchronisation und produktive Schreibvorgänge erfordern konfigurierte Konten.

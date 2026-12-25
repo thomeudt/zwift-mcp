@@ -24,11 +24,15 @@ export class Planner {
     private api: Intervals,
     private metric: MetricCore,
   ) {}
-  private async save(original: Workout, scaled: Workout) {
+  private async save(original: Workout, scaled: Workout, ftpFactor = 1) {
     const xml = zwo(scaled);
     const workout_id = hash(JSON.stringify([this.sub, original, xml]));
     await this.metric.savePlannerWorkout(workout_id, { original, xml });
-    return { workout_id, uri: 'zwift://workouts/' + workout_id + '.zwo', ...metrics(scaled) };
+    return {
+      workout_id,
+      uri: 'zwift://workouts/' + workout_id + '.zwo',
+      ...metrics(scaled, ftpFactor),
+    };
   }
   async build(w: Workout) {
     return { ...(await this.save(w, w)), zwo: zwo(w) };
@@ -59,8 +63,6 @@ export class Planner {
       reference_ftp: current.reference_ftp ?? profile.ftp,
       working_ftp: current.working_ftp ?? current.reference_ftp ?? profile.ftp,
     };
-    if (current.reference_ftp === null || current.working_ftp === null)
-      await this.metric.savePlannerFtp(ftp);
     return { ...profile, ...factor(ftp) };
   }
   async zones() {
@@ -78,7 +80,7 @@ export class Planner {
   async schedule(original: Workout, date: string, target: 'local' | 'intervals', rescale: boolean) {
     const ftp = rescale ? await this.ftp() : undefined;
     const scaled = ftp ? scale(original, ftp.factor) : original;
-    const saved = await this.save(original, scaled);
+    const saved = await this.save(original, scaled, ftp?.factor);
     const info = { ...saved, date, target, ...ftp };
     if (target === 'local')
       return { ...info, hint: 'Download the resource into Dokumente/Zwift/Workouts/<ID>.' };

@@ -243,9 +243,28 @@ it.each(['DCR', 'CIMD'])(
         },
       });
       expect(tools).toHaveLength(29);
-      expect(
-        tools.find((t) => t.name === 'start_planning_interview')?.annotations?.readOnlyHint,
-      ).toBe(true);
+      for (const name of [
+        'start_planning_interview',
+        'get_masterplan',
+        'get_masterplan_history',
+        'coach_dashboard',
+      ])
+        expect(tools.find((t) => t.name === name)?.annotations).toMatchObject({
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+        });
+      expect(tools.find((t) => t.name === 'athlete_profile')?.annotations?.readOnlyHint).toBe(true);
+      expect(tools.find((t) => t.name === 'workout_schedule')?.annotations).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+      });
+      for (const name of ['gym_append_sets', 'move_daily_plan', 'save_masterplan', 'log_write'])
+        expect(tools.find((t) => t.name === name)?.annotations?.idempotentHint).toBe(false);
+      expect(tools.find((t) => t.name === 'gym_append_sets')?.annotations?.destructiveHint).toBe(
+        true,
+      );
       expect(
         (await client.listPrompts()).prompts.some((item) => item.name === 'planning_interview'),
       ).toBe(true);
@@ -286,6 +305,22 @@ it.each(['DCR', 'CIMD'])(
       expect(profile.structuredContent).toMatchObject({ ftp: 250, working_ftp: 260 });
       expect(JSON.stringify(profile.structuredContent)).not.toContain('private-athlete-id');
       metricCore.done();
+
+      const workoutSave = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+      })
+        .put(/\/api\/planner\/workouts\/[^/]+/)
+        .reply(200, (request: Request) => ({
+          workout_id: new URL(request.url).pathname.split('/').pop(),
+        }));
+      const freeRide = await client.callTool({
+        name: 'workout_build',
+        arguments: { name: 'Free', steps: [{ type: 'free', sec: 60 }] },
+      });
+      expect(freeRide.structuredContent).toMatchObject({ duration_sec: 60, IF: null, TSS: null });
+      expect(JSON.stringify(freeRide.content)).toContain('IF=null');
+      expect(JSON.stringify(freeRide.content)).toContain('TSS=null');
+      workoutSave.done();
 
       const plan = JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')) as {
         date: string;
