@@ -118,6 +118,41 @@ it('combines dated sources without future or ambiguously timed activities', asyn
   expect(server.isDone()).toBe(true);
 });
 
+it('prefers the stored planner reference FTP over the provider FTP', async () => {
+  const server = nock(config.METRICCORE_BASE_URL)
+    .get('/api/training/coaching-context')
+    .query(true)
+    .reply(200, {
+      ...base,
+      cycling: {
+        ...base.cycling,
+        planner_ftp: { reference_ftp: 240, working_ftp: 225, updated_at: '2026-03-01' },
+      },
+    })
+    .get('/api/integrations/intervals/config')
+    .times(4)
+    .reply(200, { connected: true, athlete_id: 'synthetic', workout_type: 'WORKOUT' })
+    .get('/api/integrations/intervals/profile')
+    .query({ allow_missing_ftp: 'true' })
+    .reply(200, { profile: { id: 1, ftp: 250 } })
+    .get('/api/integrations/intervals/activities')
+    .query(true)
+    .reply(200, { items: [] })
+    .get('/api/integrations/intervals/training-load')
+    .query(true)
+    .reply(200, { items: [] })
+    .get('/api/integrations/intervals/events')
+    .query(true)
+    .reply(200, { items: [] });
+  const result = await getCoachingContext(clients(), input);
+  expect(result.cycling.reference_ftp).toMatchObject({
+    value: 240,
+    source: 'metriccore_planner',
+    source_updated_at: '2026-03-01',
+  });
+  expect(server.isDone()).toBe(true);
+});
+
 it('returns MetricCore context when Intervals is disconnected', async () => {
   const server = nock(config.METRICCORE_BASE_URL)
     .get('/api/training/coaching-context')
