@@ -86,6 +86,54 @@ it('edits safely and preserves hidden fields while preventing duplicate saves', 
   expect(button('Speichern').disabled).toBe(true);
 });
 
+it('shows explicit target removals and sends the reviewed operations with card edits', async () => {
+  const removed = {
+    ...structuredClone(plan.gym.targets[0]),
+    exercise: 'Alt',
+    vendor: { keep: true },
+  };
+  current = {
+    plan: {
+      ...structuredClone(plan),
+      gym: { ...plan.gym, targets: [removed, plan.gym.targets[0]] },
+    },
+    revision: 3,
+  };
+  await import('../src/ui/approval.ts');
+  mock.instance.callServerTool.mockImplementation(async ({ name, arguments: args }) =>
+    name === 'get_daily_plan'
+      ? { structuredContent: current }
+      : { structuredContent: { plan: args.plan, revision: 4 } },
+  );
+  mock.instance.ontoolresult({
+    structuredContent: {
+      proposal: plan,
+      current,
+      comparable: null,
+      reason: 'Grund',
+      has_actuals: false,
+      targetOperations: [{ op: 'remove', index: 0 }],
+    },
+  });
+  await wait();
+  expect(document.body.textContent).toContain('einschließlich ihrer Zusatzdaten gelöscht');
+  const input = [...document.querySelectorAll('label')]
+    .find((label) => label.textContent === 'Gewicht')
+    .querySelector('input');
+  input.value = '50';
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  button('Speichern').click();
+  await wait();
+  const save = mock.instance.callServerTool.mock.calls.find(
+    ([arg]) => arg.name === 'save_daily_plan',
+  )[0];
+  expect(save.arguments.targetOperations).toEqual([
+    { op: 'remove', index: 0 },
+    { op: 'update', index: 0, changes: { load: '50' } },
+  ]);
+  expect(save.arguments.revision).toBe(3);
+});
+
 it('keeps edits on conflict and never overwrites', async () => {
   await import('../src/ui/approval.ts');
   mock.instance.callServerTool.mockImplementation(async ({ name }) =>

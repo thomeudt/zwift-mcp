@@ -2,10 +2,10 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { PublicError } from '../config.js';
 import { identifier, importedRide } from '../adapters/intervals.js';
-import { changes, gymSet } from '../adapters/metriccore.js';
+import { actualRevision, changes, gymSet } from '../adapters/metriccore.js';
 import { adapter as strava } from '../adapters/strava.js';
 import { adapter as zwift } from '../adapters/zwiftUnofficial.js';
-import { dailyPlan } from '../engine/dailyPlan.js';
+import { dailyPlan, planTargetOperations } from '../engine/dailyPlan.js';
 import {
   actualsV2,
   actualSessionV2,
@@ -411,9 +411,14 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'propose_daily_plan',
-    'Propose a complete DAY_PLAN v1 for user review without saving. First read get_daily_plan and provide its revision (0 if absent). The user can approve and save in the card. If the card is unavailable, show the proposal and ask for explicit consent before save_daily_plan. Do not call save_daily_plan again if the card already saved.',
+    'Propose a complete DAY_PLAN v1 for user review without saving. First read get_daily_plan and provide its revision (0 if absent). Preserve historical unknown fields; for target edits provide ordered targetOperations against that revision. Removing a target also deletes its unknown fields and requires explicit approval. The user can approve and save in the card. If the card is unavailable, show the proposal and ask for explicit consent before save_daily_plan. Do not call save_daily_plan again if the card already saved.',
     {
       plan: dailyPlan,
+      targetOperations: planTargetOperations
+        .optional()
+        .describe(
+          'Explicit ordered gym target operations against the supplied revision. Remove deletes the entire target including unknown fields.',
+        ),
       revision: z
         .int()
         .nonnegative()
@@ -425,15 +430,21 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
         .max(1000)
         .describe('Short explanation for the proposed plan.'),
     },
-    ({ plan, revision, reason }) => proposePlan(metric, plan, revision, reason),
+    ({ plan, revision, reason, targetOperations }) =>
+      proposePlan(metric, plan, revision, reason, targetOperations),
     'read',
     planAppUri,
   );
   add(
     'save_daily_plan',
-    'First use propose_daily_plan for user review. Call this tool only after explicit user consent, and never call it again if the card already saved. Read get_daily_plan first, then save the complete DAY_PLAN v1 with its revision. For a new date use revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts.',
+    'First use propose_daily_plan for user review. Call this tool only after explicit user consent, and never call it again if the card already saved. Read get_daily_plan first, then save the complete DAY_PLAN v1 with its revision and any reviewed targetOperations. Never replay target operations on a different revision. For a new date use revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each new gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts.',
     {
       plan: dailyPlan,
+      targetOperations: planTargetOperations
+        .optional()
+        .describe(
+          'The exact ordered operations reviewed by the user; never reapply them to another revision.',
+        ),
       revision: z
         .int({
           error:
@@ -444,7 +455,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
           'Required revision returned by get_daily_plan; 0 explicitly means no plan exists.',
         ),
     },
-    ({ plan, revision }) => metric.savePlan(plan, revision),
+    ({ plan, revision, targetOperations }) => metric.savePlan(plan, revision, targetOperations),
     'write',
   );
   add(
@@ -497,8 +508,13 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'log_write',
-    'Merge reported actuals into a training day. Before saving a daily plan, use this tool to record reported sleep_h, stress, morning_check (energy, soreness, discomfort), and morning_weight_kg if measured. Send only fields that should change. Explicit arrays replace existing arrays. Use gym_append_sets for additional sets. Optionally import a cycling activity.',
-    { date, changes: changes.default({}), ride_from_activity_id: identifier.optional() },
+    'Merge reported actuals into a training day. First use log_get and supply its revision; 0 means no entry exists. On conflict read again and review changes. Send only fields that should change. Gym sets cannot be replaced here; use gym_append_sets for additional sets. Optionally import a cycling activity.',
+    {
+      date,
+      revision: actualRevision,
+      changes: changes.default({}),
+      ride_from_activity_id: identifier.optional(),
+    },
     async (x) => {
       if (!x.ride_from_activity_id && !Object.keys(x.changes).length)
         throw new PublicError('Provide changes or an activity.');
@@ -511,9 +527,15 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
             },
           }
         : x.changes;
-      return metric.write(x.date, patch);
+      return metric.write(x.date, patch, x.revision);
     },
     'write',
+  );
+  add(
+    'log_get',
+    'Read a training day and its revision before editing. Revision "0" means no entry exists.',
+    { date: date.default(today) },
+    ({ date }) => metric.actualsState(date),
   );
   add(
     'gym_get',
@@ -523,14 +545,15 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'gym_append_sets',
-    'Append new strength training sets to a day without replacing previous sets. Repeating this call adds duplicates.',
+    'Append new strength training sets. First use log_get and supply its revision. On conflict or an uncertain result, read and review the day before any retry; do not append blindly.',
     {
       date: date.default(today),
+      revision: actualRevision,
       sets: z.array(gymSet).min(1),
       session_type: z.string().optional(),
       done: z.boolean().default(true),
     },
-    ({ date, ...gym }) => metric.write(date, { gym }, true),
+    ({ date, revision, ...gym }) => metric.write(date, { gym }, revision, true),
     'append',
   );
   add(

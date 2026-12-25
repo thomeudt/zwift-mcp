@@ -855,14 +855,35 @@ paths:
     put:
       operationId: saveDailyPlan
       summary: Create or replace the authenticated user's complete plan for the matching date
-      description: Each gym.targets entry describes one homogeneous set type. Split top and backoff sets or distinct set schemes into separate entries. Rest-pause clusters remain one set type. New ride duration, power, cadence and nutrition targets must be non-negative; RPE must be 0–10. Zero remains a valid placeholder. Existing invalid values may be retained unchanged.
+      description: Each new gym.targets entry describes one homogeneous set type; unchanged historical schemes may be retained. New ride duration, power, cadence and nutrition targets must be non-negative; RPE must be 0–10. Existing invalid values may be retained unchanged. Existing unknown fields must be preserved. For explicit target edits, provide the plan and ordered targetOperations; indices refer to the current array after preceding operations. Update changes only exercise, sets, load, RIR and tempo; insert requires those five string fields without extras; move requires to; remove explicitly deletes the entire target and its unknown fields. Operations are applied only to the If-Match revision and must exactly reproduce the submitted targets.
       parameters:
         - $ref: '#/components/parameters/DailyPlanIfMatch'
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/DayPlan' }
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/DayPlan'
+                - type: object
+                  additionalProperties: false
+                  required: [plan, targetOperations]
+                  properties:
+                    plan: { $ref: '#/components/schemas/DayPlan' }
+                    targetOperations:
+                      type: array
+                      minItems: 1
+                      maxItems: 1000
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [op, index]
+                        properties:
+                          op: { type: string, enum: [update, insert, move, remove] }
+                          index: { type: integer, minimum: 0 }
+                          to: { type: integer, minimum: 0 }
+                          changes: { type: object, additionalProperties: { type: string } }
+                          target: { type: object, additionalProperties: { type: string } }
       responses:
         '200':
           description: Saved plan
@@ -877,7 +898,8 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409':
-          description: The expected revision does not match the current plan
+          description: Revision conflict, protected historical fields, or incompatible v2 data
+        '428': { description: If-Match is required }
         '500': { $ref: '#/components/responses/ServerError' }
     delete:
       operationId: deleteDailyPlan
@@ -899,6 +921,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: The expected revision does not match the current plan
+        '428': { description: If-Match is required }
         '500': { $ref: '#/components/responses/ServerError' }
 
   '/api/daily-plans/{date}/move':
@@ -949,6 +972,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: A revision changed or the destination state does not permit the requested move
+        '428': { description: If-Match is required }
         '500': { $ref: '#/components/responses/ServerError' }
 
   /api/actuals:
@@ -1018,7 +1042,7 @@ paths:
                     type: integer
                   revision:
                     type: string
-                    description: Opaque content version for If-Match.
+                    description: Opaque mutation revision for If-Match.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1034,9 +1058,10 @@ paths:
       summary: Atomically merge fields or append gym sets for a day
       x-required-scope: metriccore:write
       description: >
-        Nested objects merge and arrays replace. Gym volume is computed, not
+        Nested objects merge; existing arrays cannot be replaced implicitly. Gym volume is computed, not
         writable via this endpoint. With append=true, changes.gym.sets
-        is appended atomically. Creates the day if absent. Existing duplicate
+        is appended atomically. If-Match requires the quoted revision from a
+        fresh read, or "0" when the day does not exist. Creates the day if absent. Existing duplicate
         rows or malformed or incompatible legacy data are not changed and return 409. Appends
         are not idempotent and must not be blindly retried. Known numeric values
         are validated on change; unchanged legacy values remain available.
@@ -1045,6 +1070,11 @@ paths:
           name: date
           required: true
           schema: { type: string, format: date }
+        - in: header
+          name: If-Match
+          required: true
+          description: Quoted current actual revision, or "0" when no entry exists.
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -1063,16 +1093,18 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [date, id, before, after]
+                required: [date, id, before, after, revision]
                 properties:
                   date: { type: string, format: date }
                   id: { type: integer }
                   before: { type: object }
                   after: { type: object }
+                  revision: { type: string }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { description: Ambiguous or incompatible stored data, or concurrent changes. }
         '413': { description: Resulting entry exceeds the size limit. }
+        '428': { description: If-Match is required. }
         '500': { $ref: '#/components/responses/ServerError' }
   '/api/actuals/{id}':
     get:
@@ -1105,10 +1137,11 @@ paths:
       summary: Replace a training day
       description: >
         Send the quoted revision from the last read in If-Match to reject stale
-        replacements. Omitting it preserves legacy unconditional behavior and
-        cannot prevent lost updates. A date change cannot create a duplicate.
+        replacements. A date change cannot create a duplicate.
         New known numeric values are validated; unchanged legacy values may
-        remain. Invalid legacy values require a guarded update even without If-Match.
+        remain. Existing object fields must be included; use null to clear a
+        field explicitly. Gym sets cannot be replaced here; use explicit
+        revision-checked set operations. Invalid stored documents require manual recovery.
       parameters:
         - name: id
           in: path
@@ -1117,7 +1150,7 @@ paths:
             type: integer
         - name: If-Match
           in: header
-          required: false
+          required: true
           schema: { type: string, example: '"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"' }
       requestBody:
         required: true
@@ -1152,6 +1185,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: Stale revision or another entry already exists on the destination date.
+        '428':
+          description: If-Match is required.
         '500':
           $ref: '#/components/responses/ServerError'
     delete:
@@ -1159,7 +1194,7 @@ paths:
         - Training
       operationId: deleteActual
       summary: Delete a training day
-      description: Send the quoted revision in If-Match to reject stale deletes. Legacy deletes without it remain unconditional.
+      description: Send the quoted revision in If-Match to reject stale deletes.
       parameters:
         - name: id
           in: path
@@ -1168,7 +1203,7 @@ paths:
             type: integer
         - name: If-Match
           in: header
-          required: false
+          required: true
           schema: { type: string, example: '"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"' }
       responses:
         '200':
@@ -1191,8 +1226,47 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: The entry changed since it was read.
+        '428':
+          description: If-Match is required.
         '500':
           $ref: '#/components/responses/ServerError'
+
+  '/api/actuals/{id}/sets':
+    patch:
+      operationId: updateActualSets
+      summary: Apply explicit set operations to one training day
+      description: >
+        Operations use zero-based positions in order and the exact quoted revision
+        from the last read. Update merges only the specified fields; insert and
+        remove are explicit. No set identity is inferred.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operations]
+              properties:
+                operations:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    oneOf:
+                      - { type: object, required: [op, index, changes], properties: { op: { const: update }, index: { type: integer, minimum: 0 }, changes: { type: object } } }
+                      - { type: object, required: [op, index, set], properties: { op: { const: insert }, index: { type: integer, minimum: 0 }, set: { type: object } } }
+                      - { type: object, required: [op, index], properties: { op: { const: remove }, index: { type: integer, minimum: 0 } } }
+      responses:
+        '200': { description: Updated day and new content revision }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale revision, invalid stored sets, or v2 conflict }
+        '413': { description: Day exceeds 256 KiB }
+        '428': { description: If-Match is required }
 
   /api/actuals/import:
     post:
@@ -1202,9 +1276,13 @@ paths:
       summary: Import training days from a backup
       description: >-
         merge updates or adds entries by date in the signed-in account. replace replaces this account's
-        training days. Owner information in the backup is ignored. Entries without a date are skipped.
+        training days. Owner information in the backup is ignored. Invalid entries and duplicate dates are rejected.
         Historical values are restored without the normal numeric validation.
-        The limits are 8 MiB, 10,000 entries, and 256 KiB per entry.
+        First request preview=true with the intended mode and items. Show the affected
+        count for approval, then send the returned expected array with the same mode
+        and items. A changed snapshot results in 409; a missing snapshot in 428.
+        The limits are 8 MiB, 10,000 entries, 256 KiB per entry, and 20 MiB of
+        affected stored data. Replace is refused while v2 actuals exist.
       requestBody:
         required: true
         content:
@@ -1220,6 +1298,20 @@ paths:
                     - merge
                     - replace
                   default: merge
+                preview:
+                  type: boolean
+                  default: false
+                expected:
+                  type: array
+                  description: Required for import; use the complete snapshot returned by preview.
+                  maxItems: 10000
+                  items:
+                    type: object
+                    required: [id, date, revision]
+                    properties:
+                      id: { type: integer }
+                      date: { type: string }
+                      revision: { type: string }
                 items:
                   type: array
                   items:
@@ -1232,24 +1324,35 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - message
-                  - inserted
-                  - updated
-                properties:
-                  message:
-                    type: string
-                  inserted:
-                    type: integer
-                  updated:
-                    type: integer
+                oneOf:
+                  - type: object
+                    required: [expected]
+                    properties:
+                      expected:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, date, revision]
+                          properties:
+                            id: { type: integer }
+                            date: { type: string }
+                            revision: { type: string }
+                  - type: object
+                    required: [message, inserted, updated]
+                    properties:
+                      message: { type: string }
+                      inserted: { type: integer }
+                      updated: { type: integer }
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Snapshot changed, v2 data conflicts, or stored data requires recovery.
         '413':
           description: Import or entry exceeds the size limit
+        '428':
+          description: A current import preview is required.
         '500':
           $ref: '#/components/responses/ServerError'
 
@@ -1997,8 +2100,8 @@ components:
     DailyPlanIfMatch:
       name: If-Match
       in: header
-      required: false
-      description: Unquoted decimal expected revision; 0 means no plan exists. Omit for legacy unconditional writes.
+      required: true
+      description: Unquoted decimal expected revision; 0 means no plan exists.
       schema: { type: integer, minimum: 0 }
     CsrfToken:
       name: X-CSRF-Token
@@ -2297,7 +2400,7 @@ components:
           format: date
         revision:
           type: [string, 'null']
-          description: Opaque content version; null for malformed or inconsistent stored data.
+          description: Opaque mutation revision; null for malformed or inconsistent stored data.
         data:
           $ref: '#/components/schemas/DailyActuals'
     ActualPage:
@@ -2309,8 +2412,8 @@ components:
       properties:
         actuals_write_version:
           type: integer
-          const: 1
-          description: Signals support for versioned writes and atomic duplicate prevention.
+          const: 2
+          description: Signals mutation revisions and required preconditions on all actuals updates.
         items:
           type: array
           items:

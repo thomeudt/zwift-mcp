@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { createApp } from '../src/server.js';
 import { OIDC } from '../src/auth/oidc.js';
+import { dailyPlan } from '../src/engine/dailyPlan.js';
 import { hash, random, Store } from '../src/store/db.js';
 import { config } from './config.js';
 
@@ -226,6 +227,7 @@ it.each(['DCR', 'CIMD'])(
       );
       const tools = (await client.listTools()).tools;
       expect(tools.find((t) => t.name === 'log_write')?.inputSchema).toMatchObject({
+        required: expect.arrayContaining(['date', 'revision']),
         properties: {
           changes: {
             properties: {
@@ -242,8 +244,9 @@ it.each(['DCR', 'CIMD'])(
           },
         },
       });
-      expect(tools).toHaveLength(40);
+      expect(tools).toHaveLength(41);
       for (const name of [
+        'log_get',
         'get_plan_v2',
         'get_actuals_v2',
         'session_capabilities_v2',
@@ -513,6 +516,26 @@ it.each(['DCR', 'CIMD'])(
       expect(planResult.structuredContent).toEqual({ error: rule });
       rejectedPlan.done();
 
+      const targetOperations = [{ op: 'update', index: 0, changes: { load: '75 kg' } }];
+      const targetPlan = dailyPlan.parse(plan);
+      targetPlan.gym.targets[0]!.load = '75 kg';
+      const targetWrite = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess, 'if-match': '5' },
+      })
+        .put(
+          '/api/daily-plans/' + plan.date,
+          (body: unknown) =>
+            JSON.stringify(body) === JSON.stringify({ plan: targetPlan, targetOperations }),
+        )
+        .reply(200, { plan: targetPlan, revision: 6 });
+      const targetResult = await client.callTool({
+        name: 'save_daily_plan',
+        arguments: { plan: targetPlan, revision: 5, targetOperations },
+      });
+      expect(targetResult.isError).not.toBe(true);
+      expect(targetResult.structuredContent).toMatchObject({ plan: targetPlan, revision: 6 });
+      targetWrite.done();
+
       const destination = '2026-12-21';
       const newDate = '2026-12-22';
       const moved = { ...plan, date: destination, status: 'updated' };
@@ -638,7 +661,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 40 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 41 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],

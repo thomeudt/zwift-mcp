@@ -202,7 +202,7 @@ provider revokes authorization.
 | Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                                                                               |
 | Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                                                                                      |
 | Daily planning   | `start_planning_interview`, `propose_daily_plan`, `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `move_daily_plan`, `compare_daily_plan` |
-| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                                                                              |
+| Training records | `log_list`, `log_get`, `log_write`, `gym_get`, `gym_append_sets`                                                                                   |
 | MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`                                                                       |
 | Coaching context | `get_coaching_context`                                                                                                                             |
 
@@ -236,14 +236,14 @@ temporarily disabled: `reschedule_future=true` fails before changing FTP.
 If an Intervals reference FTP update or its MetricCore record cannot be
 confirmed, check both services before retrying.
 
-`log_write` merges nested object fields. An explicitly supplied array replaces
-the existing array. Use `gym_append_sets` to add sets. Set
-`ride_from_activity_id` to import ride data into the selected date.
-These writes use MetricCore's atomic date-based update. Existing duplicate
-entries or incompatible legacy data are not changed automatically. Appending
-is not idempotent: check the day before retrying an uncertain result. Update
-MetricCore first in any separately approved rollout; this MCP will not fall
-back to unsafe writes against an older backend.
+Before `log_write` or `gym_append_sets`, read the day with `log_get` and pass
+its `revision` (`"0"` means no day exists). `log_write` merges nested fields
+without silently replacing existing arrays; use `gym_append_sets` to add sets.
+Set `ride_from_activity_id` to import ride data into the selected date. Stale
+revisions, duplicate entries and incompatible legacy data fail without a write.
+On an uncertain result, read and review the day before retrying an append.
+Update MetricCore first in any separately approved rollout; older MCP clients
+cannot write actuals to the new backend, and this MCP rejects an older backend.
 
 Clients that support MCP resources can read `zwift://athlete/zones`,
 `zwift://workouts/{id}.zwo`, and `zwift://plan/week`. The available prompts are
@@ -376,6 +376,11 @@ with `npm ci`, and start the backend. It creates `daily_plans` automatically.
 Start the MCP container and load its tools in your connector.
 
 - `save_daily_plan` expects a complete `DAY_PLAN v1` object under `plan`.
+- Historical unknown fields must be retained unchanged. Use ordered,
+  revision-checked `targetOperations` to edit, move, insert or remove gym
+  targets; removing a target also removes its unknown fields. The approval card
+  displays proposed operations and forwards them with any card edits. Plans
+  containing keys the parser cannot preserve are rejected rather than reduced.
   It requires `revision` from the last read (or explicitly `0` for an absent
   plan), and replaces the plan only if that revision still matches. Each
   `gym.targets` entry describes one set type; split

@@ -1,5 +1,5 @@
 import { App } from '@modelcontextprotocol/ext-apps';
-import type { DailyPlan } from '../engine/dailyPlan.js';
+import type { DailyPlan, PlanTargetOperation } from '../engine/dailyPlan.js';
 
 type Training = {
   date: string;
@@ -11,6 +11,7 @@ type Proposal = {
   comparable: Training | null;
   reason: string;
   has_actuals: boolean;
+  targetOperations?: PlanTargetOperation[];
 };
 type State = 'checking' | 'open' | 'saving' | 'saved' | 'conflict' | 'uncertain' | 'unavailable';
 
@@ -20,6 +21,7 @@ if (!root) throw new Error('Missing app root');
 const container: HTMLElement = root;
 let data: Proposal;
 let plan: DailyPlan;
+let targetOperations: PlanTargetOperation[] | undefined;
 let state: State = 'checking';
 let notice = '';
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
@@ -93,6 +95,13 @@ function render() {
     container.append(el('p', 'Für diesen Tag sind bereits Ist-Daten vorhanden.'));
   if (data.current.plan && !same(plan, data.current.plan))
     container.append(el('p', 'Geändert gegenüber dem gespeicherten Plan.'));
+  if (data.targetOperations?.length) {
+    container.append(el('p', `Übungsoperationen: ${JSON.stringify(data.targetOperations)}`));
+    if (data.targetOperations.some((operation) => operation.op === 'remove'))
+      container.append(
+        el('p', 'Entfernte Übungen werden einschließlich ihrer Zusatzdaten gelöscht.'),
+      );
+  }
   const gym = el('section');
   const gymHeading = el('h2', '□ Gym');
   gymHeading.className = 'gym';
@@ -108,12 +117,15 @@ function render() {
     box.append(
       field('Sätze', target.sets, (v) => {
         target.sets = v;
+        targetOperations?.push({ op: 'update', index, changes: { sets: v } });
       }),
       field('Gewicht', target.load, (v) => {
         target.load = v;
+        targetOperations?.push({ op: 'update', index, changes: { load: v } });
       }),
       field('RIR', target.RIR, (v) => {
         target.RIR = v;
+        targetOperations?.push({ op: 'update', index, changes: { RIR: v } });
       }),
     );
     const sets = data.comparable?.sets.filter(
@@ -267,7 +279,11 @@ async function save() {
   notice = '';
   render();
   try {
-    const result = await call('save_daily_plan', { plan, revision: data.current.revision });
+    const result = await call('save_daily_plan', {
+      plan,
+      revision: data.current.revision,
+      ...(targetOperations?.length ? { targetOperations } : {}),
+    });
     state = 'saved';
     try {
       await app.updateModelContext({
@@ -285,7 +301,9 @@ async function save() {
       notice = 'Der Plan hat sich geändert. Bitte den neuen Stand ansehen.';
     } else if (
       error instanceof ToolError &&
-      /^(Invalid data at |Each gym\.targets entry)/.test(message)
+      /^(Invalid data at |Each gym\.targets entry|The plan contains historical fields)/.test(
+        message,
+      )
     ) {
       state = 'open';
       notice = `Nicht gespeichert: ${message}`;
@@ -305,7 +323,7 @@ async function changeInChat() {
       content: [
         {
           type: 'text',
-          text: `${state === 'saved' ? 'Gespeicherter Plan' : 'Bearbeiteter, nicht gespeicherter Vorschlag'}: ${JSON.stringify(plan)}. Ursprüngliche Revision: ${data.current.revision}`,
+          text: `${state === 'saved' ? 'Gespeicherter Plan' : 'Bearbeiteter, nicht gespeicherter Vorschlag'}: ${JSON.stringify(plan)}. Ursprüngliche Revision: ${data.current.revision}. Übungsoperationen: ${JSON.stringify(targetOperations ?? [])}`,
         },
       ],
     });
@@ -322,6 +340,11 @@ app.ontoolresult = (result) => {
   if (!result.structuredContent) return;
   data = result.structuredContent as Proposal;
   plan = structuredClone(data.proposal);
+  targetOperations = data.targetOperations
+    ? structuredClone(data.targetOperations)
+    : data.current.plan && same(data.current.plan.gym.targets, plan.gym.targets)
+      ? []
+      : undefined;
   render();
   void checkCurrent();
 };
