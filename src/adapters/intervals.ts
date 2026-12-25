@@ -24,6 +24,9 @@ const activity = summary.extend({
   icu_training_load: number,
   average_cadence: number,
 });
+const contextActivity = activity.extend({
+  start_date: z.string().nullish(),
+});
 const lap = summary.extend({
   average_watts: number,
   weighted_average_watts: number,
@@ -37,6 +40,10 @@ const event = z.object({
   start_date_local: z.string(),
   category: z.string(),
   type: z.string().nullish(),
+});
+const contextEvent = event.extend({
+  moving_time: number,
+  icu_training_load: number,
 });
 const sport = z.object({
   id: z.int(),
@@ -80,6 +87,16 @@ export class Intervals {
       .parse((await this.metric.intervalsRequest('events', 'GET', query(range))).items)
       .filter((e) => e.category === 'WORKOUT');
   }
+  async contextEvents(range: Range) {
+    return z
+      .array(contextEvent)
+      .parse((await this.metric.intervalsRequest('events', 'GET', query(range))).items)
+      .filter(
+        (e) =>
+          (e.category === 'WORKOUT' && (!e.type || rideTypes.includes(e.type))) ||
+          (e.category === 'NOTE' && !!e.type && rideTypes.includes(e.type)),
+      );
+  }
   async remove(id: number) {
     const item = event.parse((await this.metric.intervalsRequest('events/' + id)).event);
     if (item.category !== 'WORKOUT' || item.id !== id)
@@ -98,6 +115,12 @@ export class Intervals {
         ).items,
       )
       .filter((a) => (type ? a.type === type : rideTypes.includes(a.type ?? '')));
+  }
+  async contextActivities(range: Range) {
+    return z
+      .array(contextActivity)
+      .parse((await this.metric.intervalsRequest('activities', 'GET', query(range))).items)
+      .filter((a) => rideTypes.includes(a.type ?? ''));
   }
   async activity(id: string) {
     return activity.parse(
@@ -148,6 +171,14 @@ export class Intervals {
     return sport
       .extend({ weight: number })
       .parse((await this.metric.intervalsRequest('profile')).profile);
+  }
+  async contextProfile() {
+    return sport
+      .extend({ ftp: z.number().positive().nullable(), weight: number })
+      .parse(
+        (await this.metric.intervalsRequest('profile', 'GET', { allow_missing_ftp: 'true' }))
+          .profile,
+      );
   }
   async setReference(_id: number, ftp: number) {
     await this.metric.intervalsRequest('profile/ftp', 'PUT', {}, { ftp });

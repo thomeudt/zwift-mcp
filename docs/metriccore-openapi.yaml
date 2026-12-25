@@ -287,6 +287,11 @@ paths:
       operationId: getIntervalsProfile
       summary: Read the current user's Intervals.icu profile
       x-required-scope: intervals:read
+      parameters:
+        - in: query
+          name: allow_missing_ftp
+          description: When true, return null FTP rather than failing if the provider has no usable reference FTP.
+          schema: { type: boolean, default: false }
       responses:
         '200':
           description: Normalized profile
@@ -1637,6 +1642,57 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /api/training/coaching-context:
+    get:
+      operationId: getTrainingCoachingContext
+      summary: Read the current user's compact coaching context
+      description: >
+        Reads training and plan data without initializing a masterplan or changing
+        training data. For historical reference dates, actuals and measurements
+        are excluded because recording and update times cannot be reconstructed
+        reliably. Current plans and FTP are not historical snapshots.
+      x-required-scope: metriccore:read
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+          description: Reference date from 1900-01-01 through 9999-12-15.
+        - name: history_days
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 90 }
+        - name: planning_days
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 14 }
+        - name: timezone
+          in: query
+          description: IANA timezone used to determine whether the reference date is historical; defaults to the server timezone.
+          schema: { type: string, example: Europe/Berlin }
+      responses:
+        '200':
+          description: User-scoped context, with explicit missing-data and coverage information
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [as_of, history, planning_horizon, strategy, readiness, cycling, strength, planning, data_quality]
+                properties:
+                  as_of: { type: string, format: date }
+                  history: { type: object, required: [from, to], properties: { from: { type: string, format: date }, to: { type: string, format: date } } }
+                  planning_horizon: { type: object, required: [from, to], properties: { from: { type: string, format: date }, to: { type: string, format: date } } }
+                  strategy: { type: object, description: Current plan phase, targets, overrides, and weekly-template expectations. }
+                  readiness: { type: object, description: Dated observations; missing observations are null. }
+                  cycling: { type: object, description: Planner FTP and separately reported manual observations. }
+                  strength: { type: object, description: Completed sessions and weekly counts; unavailable historical values are null. }
+                  planning: { type: object, description: Saved plans, comparisons, and dates without saved plans. }
+                  data_quality: { type: object, description: Coverage, historical exclusions, duplicates, invalid records, and calculation limitations. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: Too many historical records; reduce the history window }
+        '500': { $ref: '#/components/responses/ServerError' }
+
   /api/training/dashboard:
     get: &trainingDashboard
       tags:
@@ -2010,7 +2066,7 @@ components:
       required: [id, ftp, weight]
       properties:
         id: { type: [string, integer] }
-        ftp: { type: number, exclusiveMinimum: 0 }
+        ftp: { type: [number, 'null'], exclusiveMinimum: 0, description: Null only when allow_missing_ftp is true and no reference FTP is available. }
         weight: { type: [number, 'null'], exclusiveMinimum: 0 }
         indoor_ftp: { type: number }
         power_zones: { type: array, items: {} }
