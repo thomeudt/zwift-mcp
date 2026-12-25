@@ -24,6 +24,38 @@ const discovery = {
   id_token_signing_alg_values_supported: ['RS256'],
 };
 
+it('rate limits MCP requests by client IP before bearer authentication', async () => {
+  const db = new Store(config);
+  const { app } = createApp(config, db);
+  const listener = app.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const address = listener.address();
+  if (!address || typeof address === 'string') throw Error();
+  const url = `http://127.0.0.1:${address.port}/mcp`;
+  const request = (ip: string) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { authorization: 'Bearer invalid', 'x-forwarded-for': ip },
+    });
+  try {
+    for (let count = 0; count < 120; count++) {
+      const response = await request('203.0.113.1');
+      expect(response.status).toBe(401);
+      await response.body?.cancel();
+    }
+    const limited = await request('203.0.113.1');
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
+    const other = await request('203.0.113.2');
+    expect(other.status).toBe(401);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      listener.close((error) => (error ? reject(error) : resolve())),
+    );
+    db.db.close();
+  }
+});
+
 it.each(['DCR', 'CIMD'])(
   'preserves MCP OAuth, registration, PKCE, metadata and tool schemas with %s',
   async (registration) => {

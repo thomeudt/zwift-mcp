@@ -1,4 +1,5 @@
 import express, { type ErrorRequestHandler } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { pino } from 'pino';
@@ -63,6 +64,10 @@ export function createApp(c: Config, store = new Store(c), oidc = new OIDC(c, st
     );
     next();
   });
+  app.use(
+    '/mcp',
+    rateLimit({ windowMs: 60000, limit: 120, standardHeaders: true, legacyHeaders: false }),
+  );
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
   app.use(['/token', '/register'], express.json({ limit: '32kb' }));
   const bearer = oauth(app, c, store, oidc, logger);

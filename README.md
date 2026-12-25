@@ -123,6 +123,13 @@ Configure the proxy to overwrite incoming forwarding headers and pass through
 `Authorization`, `Origin`, and cookies. Keep query strings, headers, and request
 bodies out of access logs. This Caddyfile example runs on the Docker host.
 
+All `/mcp` requests, including failed authentication and health checks, are
+limited to 120 per minute per client IP before authentication. Excess requests
+receive HTTP 429 with `Retry-After`. Limits are local to each server process;
+shared client IPs share a quota. Restrict direct access to the server and use
+exactly one trusted proxy hop so clients cannot supply their own IP via
+forwarded headers. For multiple instances, enforce a shared limit at the proxy.
+
 ```caddyfile
 zwift-mcp.example.de {
     reverse_proxy 127.0.0.1:8080
