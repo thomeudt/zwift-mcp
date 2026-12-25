@@ -161,7 +161,9 @@ This example uses a placeholder secret for Claude.
 
 The default `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com` applies to redirect
 URIs for all registration methods and to CIMD metadata hosts. Add `localhost`
-only for local testing. Sign-in uses
+only for local testing. CIMD retrieval requires HTTPS, rejects redirects and
+non-public connection addresses, and permits document paths on the configured
+hosts; add only hosts trusted to serve client metadata. Sign-in uses
 PKCE S256. Access tokens last one hour. Refresh tokens rotate and last 30 days.
 Reusing a rotated refresh token revokes its token family. Reconnect if the OIDC
 provider revokes authorization.

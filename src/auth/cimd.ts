@@ -39,8 +39,9 @@ export async function cimd(id: string, store: Store, c: Config) {
   const url = z.url({ protocol: /^https$/ }).parse(id);
   const u = new URL(url);
   const host = u.hostname.replace(/^\[|\]$/g, '');
+  const allowedHost = c.ALLOWED_REDIRECT_HOSTS.find((hostname) => hostname === u.hostname);
   if (
-    !c.ALLOWED_REDIRECT_HOSTS.includes(u.hostname) ||
+    !allowedHost ||
     u.username ||
     u.password ||
     id.includes('#') ||
@@ -49,6 +50,9 @@ export async function cimd(id: string, store: Store, c: Config) {
     (isIP(host) && !publicIP(host))
   )
     throw Error();
+  const metadataUrl = new URL('https://' + allowedHost);
+  metadataUrl.pathname = u.pathname;
+  metadataUrl.search = u.search;
   const cached = store.get<string[]>('cimd', id);
   if (cached) return cached;
   // Check the addresses used by the socket itself to prevent DNS rebinding.
@@ -74,7 +78,7 @@ export async function cimd(id: string, store: Store, c: Config) {
       redirect: 'error' as const,
       headers: { accept: 'application/json' },
     };
-    const response = await fetch(u, options);
+    const response = await fetch(metadataUrl, options);
     if (!response.ok || !response.body || Number(response.headers.get('content-length')) > 10240)
       throw Error();
     const chunks: Buffer[] = [];

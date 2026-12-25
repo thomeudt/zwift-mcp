@@ -120,6 +120,52 @@ it('rejects disallowed CIMD hosts before fetching or using cached metadata', asy
   }
 });
 
+it('fetches CIMD only from the configured origin while preserving its path and query', async () => {
+  const store = new Store(config);
+  const id = 'https://chatgpt.com//other.example/client%20metadata?client=one';
+  const redirectUris = ['https://chatgpt.com/callback'];
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ client_id: id, redirect_uris: redirectUris }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  );
+  try {
+    await expect(cimd(id, store, config)).resolves.toEqual(redirectUris);
+    const [target, options] = fetchSpy.mock.calls[0]!;
+    expect(target).toBeInstanceOf(URL);
+    expect(String(target)).toBe(id);
+    expect(new URL(String(target)).hostname).toBe('chatgpt.com');
+    expect(options).toMatchObject({ redirect: 'error', headers: { accept: 'application/json' } });
+    expect(options).toHaveProperty('dispatcher');
+    await expect(cimd(id, store, config)).resolves.toEqual(redirectUris);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchSpy.mockRestore();
+    store.db.close();
+  }
+});
+
+it('rejects CIMD credentials, alternate ports, fragments and hostname tricks before fetching', async () => {
+  const store = new Store(config);
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+  try {
+    for (const id of [
+      'https://chatgpt.com.evil.example/client.json',
+      'https://chatgpt.com@evil.example/client.json',
+      'https://user@chatgpt.com/client.json',
+      'https://chatgpt.com:8443/client.json',
+      'https://chatgpt.com/client.json#fragment',
+      'https://chatgpt.com/',
+    ])
+      await expect(cimd(id, store, config)).rejects.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+    store.db.close();
+  }
+});
+
 it('rejects mismatched issuers, insecure endpoints, and providers without S256 PKCE', async () => {
   const cases = [
     { issuer: 'https://other.example.org' },
