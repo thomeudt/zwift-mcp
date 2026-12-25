@@ -84,13 +84,40 @@ it('blocks non-public CIMD addresses and mismatched metadata', async () => {
     'https://[::1]/doc',
     'https://localhost/doc',
   ])
-    await expect(cimd(id, store)).rejects.toThrow();
+    await expect(
+      cimd(id, store, {
+        ...config,
+        ALLOWED_REDIRECT_HOSTS: ['example.org', '127.0.0.1', '[::1]', 'localhost'],
+      }),
+    ).rejects.toThrow();
   const id = 'https://example.org/doc';
   const data = { client_id: id, redirect_uris: ['https://claude.ai/callback'] };
   expect(metadata(id, data)).toEqual(data.redirect_uris);
   expect(() => metadata(id + '2', data)).toThrow();
   expect(() => metadata(id, { client_id: id })).toThrow();
   store.db.close();
+});
+
+it('rejects disallowed CIMD hosts before fetching or using cached metadata', async () => {
+  const store = new Store(config);
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+  const id = 'https://metadata.example.org/client.json';
+  const redirectUris = ['https://claude.ai/callback'];
+  try {
+    await expect(cimd(id, store, config)).rejects.toThrow();
+    store.put('cimd', id, redirectUris, 300);
+    await expect(cimd(id, store, config)).rejects.toThrow();
+    await expect(
+      cimd(id, store, {
+        ...config,
+        ALLOWED_REDIRECT_HOSTS: [...config.ALLOWED_REDIRECT_HOSTS, 'metadata.example.org'],
+      }),
+    ).resolves.toEqual(redirectUris);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+    store.db.close();
+  }
 });
 
 it('rejects mismatched issuers, insecure endpoints, and providers without S256 PKCE', async () => {

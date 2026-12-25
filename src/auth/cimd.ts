@@ -35,11 +35,12 @@ export function metadata(id: string, data: unknown) {
     )
     .parse(data).redirect_uris;
 }
-export async function cimd(id: string, store: Store) {
+export async function cimd(id: string, store: Store, c: Config) {
   const url = z.url({ protocol: /^https$/ }).parse(id);
   const u = new URL(url);
   const host = u.hostname.replace(/^\[|\]$/g, '');
   if (
+    !c.ALLOWED_REDIRECT_HOSTS.includes(u.hostname) ||
     u.username ||
     u.password ||
     id.includes('#') ||

@@ -159,8 +159,9 @@ This example uses a placeholder secret for Claude.
 ]
 ```
 
-The default `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com` applies to all
-registration methods. Add `localhost` only for local testing. Sign-in uses
+The default `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com` applies to redirect
+URIs for all registration methods and to CIMD metadata hosts. Add `localhost`
+only for local testing. Sign-in uses
 PKCE S256. Access tokens last one hour. Refresh tokens rotate and last 30 days.
 Reusing a rotated refresh token revokes its token family. Reconnect if the OIDC
 provider revokes authorization.
