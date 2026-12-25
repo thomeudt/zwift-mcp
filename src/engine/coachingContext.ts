@@ -175,9 +175,8 @@ export async function getCoachingContext(
         const local = activityDate(item, timezone);
         return local && local >= from && local <= date ? [{ date: local, item }] : [];
       })
-      .sort(
-        (a, b) => Date.parse(b.item.start_date ?? '') - Date.parse(a.item.start_date ?? ''),
-      ) ?? null;
+      .sort((a, b) => Date.parse(b.item.start_date ?? '') - Date.parse(a.item.start_date ?? '')) ??
+    null;
   const weeks: Week[] | null = activities ? [] : null;
   if (weeks && activities) {
     for (let start = weekStart(from); start <= date; start = addDays(start, 7)) {
