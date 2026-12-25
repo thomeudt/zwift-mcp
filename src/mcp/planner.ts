@@ -83,55 +83,89 @@ export class Planner {
     if (target === 'local')
       return { ...info, hint: 'Download the resource into Dokumente/Zwift/Workouts/<ID>.' };
     const uid = 'zwift-mcp-' + hash(JSON.stringify([this.sub, date, original]));
-    const { id } = await this.api.schedule(uid, date, original.name, zwo(scaled));
-    await this.metric.saveScheduledWorkout({
-      date,
-      uid,
-      event_id: id,
-      workout_id: saved.workout_id,
-    });
+    let id: number;
+    try {
+      ({ id } = await this.api.schedule(uid, date, original.name, zwo(scaled)));
+    } catch (error) {
+      const reason = error instanceof PublicError ? ' ' + error.message : '';
+      throw new PublicError(
+        'The workout was saved in MetricCore, but the Intervals upload outcome is uncertain.' +
+          ' Check the Intervals calendar before retrying.' +
+          reason,
+        { cause: error },
+      );
+    }
+    try {
+      await this.metric.saveScheduledWorkout({
+        date,
+        uid,
+        event_id: id,
+        workout_id: saved.workout_id,
+      });
+    } catch (error) {
+      const reason = error instanceof PublicError ? ' ' + error.message : '';
+      throw new PublicError(
+        `Intervals event ${id} was saved, but its MetricCore scheduling record was not confirmed.` +
+          ' Check the calendar and retry the same workout and date only after confirming UID upsert support.' +
+          reason,
+        { cause: error },
+      );
+    }
     return { ...info, event_id: id };
   }
   async remove(id: number) {
     await this.api.remove(id);
-    await this.metric.deleteScheduledWorkout(id);
+    try {
+      await this.metric.deleteScheduledWorkout(id);
+    } catch (error) {
+      const reason = error instanceof PublicError ? ' ' + error.message : '';
+      throw new PublicError(
+        `Intervals event ${id} was deleted, but removal of its MetricCore scheduling record was not confirmed.` +
+          reason,
+        { cause: error },
+      );
+    }
     return { deleted: id };
   }
-  async update(kind: 'work' | 'reference', watts: number, reschedule: boolean, today: string) {
+  async update(kind: 'work' | 'reference', watts: number, reschedule: boolean) {
+    if (reschedule)
+      throw new PublicError(
+        'Automatic workout rescheduling is temporarily disabled. FTP was not changed; set reschedule_future=false.',
+      );
     const current = await this.ftp();
     const next = { reference_ftp: current.reference_ftp, working_ftp: current.working_ftp };
     if (kind === 'reference') {
       const profile = await this.api.profile();
-      await this.api.setReference(profile.id, watts);
+      try {
+        await this.api.setReference(profile.id, watts);
+      } catch (error) {
+        const reason = error instanceof PublicError ? ' ' + error.message : '';
+        throw new PublicError(
+          'The Intervals FTP update could not be confirmed; the new FTP was not saved to MetricCore.' +
+            ' Check Intervals before retrying.' +
+            reason,
+          { cause: error },
+        );
+      }
       next.reference_ftp = watts;
     } else next.working_ftp = watts;
-    await this.metric.savePlannerFtp(next);
-    const updated: number[] = [],
-      failed: number[] = [],
-      skipped: number[] = [];
-    if (reschedule) {
-      const future = await this.metric.scheduledWorkouts(today, '9999-12-31');
-      for (const p of future.filter((plan) => plan.date > today)) {
-        try {
-          const events = await this.api.events({ from: p.date, to: p.date });
-          if (!events.some((e) => e.id === p.event_id && e.uid === p.uid)) {
-            skipped.push(p.event_id);
-            continue;
-          }
-          const original = (await this.read(p.workout_id)).original;
-          const result = await this.schedule(original, p.date, 'intervals', true);
-          if (!('event_id' in result)) throw new PublicError('Workout was not scheduled.');
-          updated.push(result.event_id);
-        } catch {
-          failed.push(p.event_id);
-        }
-      }
+    try {
+      await this.metric.savePlannerFtp(next);
+    } catch (error) {
+      if (kind !== 'reference') throw error;
+      const reason = error instanceof PublicError ? ' ' + error.message : '';
+      throw new PublicError(
+        'The Intervals reference FTP was updated, but its MetricCore update was not confirmed.' +
+          ' Check both services before retrying.' +
+          reason,
+        { cause: error },
+      );
     }
     return {
       ...factor(next),
-      updated,
-      failed,
-      skipped,
+      updated: [],
+      failed: [],
+      skipped: [],
       ...(kind === 'reference' && { reminder: 'Set the same FTP in Zwift.' }),
     };
   }

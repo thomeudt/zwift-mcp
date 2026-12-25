@@ -134,7 +134,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'workout_schedule',
-    'Schedule a saved or inline workout on Intervals or prepare a local ZWO download. Supply exactly one of workout_id and workout.',
+    'Schedule a saved or inline workout on Intervals or prepare a local ZWO download. Supply exactly one of workout_id and workout. Reusing the same workout and date updates its Intervals event and can overwrite manual edits.',
     {
       workout_id: identifier.optional(),
       workout: workout.optional(),
@@ -215,13 +215,13 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'athlete_set_ftp',
-    'Set local working FTP or change reference FTP on Intervals. Optionally rescale server-created future workouts.',
+    'Set local working FTP or change reference FTP on Intervals. Automatic rescheduling is temporarily disabled; reschedule_future must be false.',
     {
       ftp_w: z.int().positive(),
       kind: z.enum(['work', 'reference']),
       reschedule_future: z.boolean().default(false),
     },
-    (x) => planner.update(x.kind, x.ftp_w, x.reschedule_future, today),
+    (x) => planner.update(x.kind, x.ftp_w, x.reschedule_future),
     'write',
   );
   const revision = z.int().min(1).max(2147483647);

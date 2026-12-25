@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import nock from 'nock';
 import { MetricCore } from '../src/adapters/metriccore.js';
 import { Intervals } from '../src/adapters/intervals.js';
@@ -6,6 +6,7 @@ import { Planner } from '../src/mcp/planner.js';
 import { week, serialize } from '../src/mcp/context.js';
 import { hash } from '../src/store/db.js';
 import { zwo } from '../src/engine/zwo.js';
+import { scale } from '../src/engine/workout.js';
 import { config } from './config.js';
 
 const date = '2026-03-10';
@@ -55,6 +56,7 @@ it('stores and reads planner records in MetricCore and proxies Intervals per use
         body.name === 'Z2' &&
         body.zwo_xml === xml,
     )
+    .query({ upsert: 'true' })
     .reply(200, { id: 99 })
     .put(/\/api\/planner\/scheduled-workouts\/.+/)
     .reply(200, {});
@@ -67,12 +69,138 @@ it('stores and reads planner records in MetricCore and proxies Intervals per use
     .reply(200, { reference_ftp: 250, working_ftp: 250 })
     .put('/api/planner/ftp', { reference_ftp: 250, working_ftp: 225 })
     .reply(200, { reference_ftp: 250, working_ftp: 225 });
-  expect(await planner.update('work', 225, false, date)).toMatchObject({
+  expect(await planner.update('work', 225, false)).toMatchObject({
     reference_ftp: 250,
     working_ftp: 225,
     factor: 0.9,
   });
   settings.done();
+});
+
+it('reuses the scheduling UID when FTP scaling changes', async () => {
+  const xmls: string[] = [];
+  const uids: string[] = [];
+  let ftpRead = 0;
+  const providerEvents = new Map<string, number>();
+  const firstId = workoutId('one', w, zwo(w));
+  const secondId = workoutId('one', w, zwo(scale(w, 0.9)));
+  const calls = scope()
+    .get('/api/planner/ftp')
+    .twice()
+    .reply(200, () => ({ reference_ftp: 250, working_ftp: ++ftpRead === 1 ? 250 : 225 }))
+    .put('/api/planner/workouts/' + firstId)
+    .reply(200, { workout_id: firstId })
+    .put('/api/planner/workouts/' + secondId)
+    .reply(200, { workout_id: secondId })
+    .get('/api/integrations/intervals/config')
+    .twice()
+    .reply(200, { connected: true })
+    .post('/api/integrations/intervals/events', (body) => {
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        !('uid' in body) ||
+        !('zwo_xml' in body) ||
+        typeof body.uid !== 'string' ||
+        typeof body.zwo_xml !== 'string'
+      )
+        return false;
+      uids.push(body.uid);
+      xmls.push(body.zwo_xml);
+      const id = providerEvents.get(body.uid) ?? providerEvents.size + 1;
+      providerEvents.set(body.uid, id);
+      return true;
+    })
+    .query({ upsert: 'true' })
+    .twice()
+    .reply(200, { id: 1 })
+    .put(/\/api\/planner\/scheduled-workouts\/[^/]+/)
+    .twice()
+    .reply(200, {});
+  const first = await planner.schedule(w, date, 'intervals', true);
+  const second = await planner.schedule(w, date, 'intervals', true);
+  expect(first).toHaveProperty('event_id', 1);
+  expect(second).toHaveProperty('event_id', 1);
+  expect(uids[0]).toBe(uids[1]);
+  expect(xmls[0]).not.toBe(xmls[1]);
+  expect(providerEvents.size).toBe(1);
+  calls.done();
+});
+
+it('reports an uncertain upload and a confirmed partial scheduling failure', async () => {
+  const workout = workoutId('one', w, zwo(w));
+  const uid = 'zwift-mcp-' + hash(JSON.stringify(['one', date, w]));
+  const calls = scope()
+    .put('/api/planner/workouts/' + workout)
+    .twice()
+    .reply(200, { workout_id: workout })
+    .get('/api/integrations/intervals/config')
+    .twice()
+    .reply(200, { connected: true })
+    .post('/api/integrations/intervals/events')
+    .query({ upsert: 'true' })
+    .reply(502, { error: 'Could not connect to Intervals.icu' })
+    .post('/api/integrations/intervals/events')
+    .query({ upsert: 'true' })
+    .reply(200, { id: 99 })
+    .put('/api/planner/scheduled-workouts/' + uid)
+    .reply(503, { error: 'unavailable' });
+  await expect(planner.schedule(w, date, 'intervals', false)).rejects.toThrow(
+    'Intervals upload outcome is uncertain',
+  );
+  await expect(planner.schedule(w, date, 'intervals', false)).rejects.toThrow(
+    'Intervals event 99 was saved, but its MetricCore scheduling record was not confirmed',
+  );
+  calls.done();
+});
+
+it.each(['work', 'reference'] as const)(
+  'rejects automatic %s FTP rescheduling before any side effects',
+  async (kind) => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    try {
+      await expect(planner.update(kind, 225, true)).rejects.toThrow('FTP was not changed');
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  },
+);
+
+it('reports when an Intervals reference FTP update is not persisted in MetricCore', async () => {
+  const calls = scope()
+    .get('/api/planner/ftp')
+    .reply(200, { reference_ftp: 250, working_ftp: 225 })
+    .get('/api/integrations/intervals/config')
+    .twice()
+    .reply(200, { connected: true })
+    .get('/api/integrations/intervals/profile')
+    .reply(200, { profile: { id: 5, ftp: 250 } })
+    .put('/api/integrations/intervals/profile/ftp', { ftp: 260 })
+    .reply(200, {})
+    .put('/api/planner/ftp', { reference_ftp: 260, working_ftp: 225 })
+    .reply(503, { error: 'unavailable' });
+  await expect(planner.update('reference', 260, false)).rejects.toThrow(
+    'The Intervals reference FTP was updated, but its MetricCore update was not confirmed',
+  );
+  calls.done();
+});
+
+it('reports when a deleted Intervals workout remains unconfirmed in MetricCore', async () => {
+  const calls = scope()
+    .get('/api/integrations/intervals/config')
+    .twice()
+    .reply(200, { connected: true })
+    .get('/api/integrations/intervals/events/99')
+    .reply(200, { event: { id: 99, category: 'WORKOUT', start_date_local: date } })
+    .delete('/api/integrations/intervals/events/99')
+    .reply(200, {})
+    .delete('/api/planner/scheduled-workouts/99')
+    .reply(503, { error: 'unavailable' });
+  await expect(planner.remove(99)).rejects.toThrow(
+    'Intervals event 99 was deleted, but removal of its MetricCore scheduling record was not confirmed',
+  );
+  calls.done();
 });
 
 it('uses Monday through Sunday across year boundaries', () => {

@@ -64,7 +64,7 @@ export class Intervals {
       await this.metric.intervalsRequest(
         'events',
         'POST',
-        {},
+        { upsert: 'true' },
         {
           uid,
           date,
