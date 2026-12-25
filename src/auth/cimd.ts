@@ -38,18 +38,21 @@ export function metadata(id: string, data: unknown) {
 export async function cimd(id: string, store: Store, c: Config) {
   const url = z.url({ protocol: /^https$/ }).parse(id);
   const u = new URL(url);
-  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const hostname = u.hostname.toLowerCase();
+  const host = hostname.replace(/^\[|\]$/g, '');
+  const allowedHosts = c.ALLOWED_REDIRECT_HOSTS.map((h) => h.toLowerCase());
   if (
-    !c.ALLOWED_REDIRECT_HOSTS.includes(u.hostname) ||
+    !allowedHosts.includes(hostname) ||
     u.username ||
     u.password ||
-    id.includes('#') ||
+    !!u.hash ||
     u.port ||
     u.pathname === '/' ||
     (isIP(host) && !publicIP(host))
   )
     throw Error();
-  const cached = store.get<string[]>('cimd', id);
+  const cacheKey = u.toString();
+  const cached = store.get<string[]>('cimd', cacheKey);
   if (cached) return cached;
   // Check the addresses used by the socket itself to prevent DNS rebinding.
   const dispatcher = new Agent({
@@ -74,7 +77,7 @@ export async function cimd(id: string, store: Store, c: Config) {
       redirect: 'error' as const,
       headers: { accept: 'application/json' },
     };
-    const response = await fetch(u, options);
+    const response = await fetch(cacheKey, options);
     if (!response.ok || !response.body || Number(response.headers.get('content-length')) > 10240)
       throw Error();
     const chunks: Buffer[] = [];
@@ -85,7 +88,7 @@ export async function cimd(id: string, store: Store, c: Config) {
       chunks.push(Buffer.from(part));
     }
     const result = metadata(id, JSON.parse(Buffer.concat(chunks).toString()));
-    store.put('cimd', id, result, 300);
+    store.put('cimd', cacheKey, result, 300);
     return result;
   } finally {
     void dispatcher.destroy();
