@@ -325,7 +325,19 @@ paths:
     post:
       operationId: createIntervalsEvent
       summary: Schedule an event using this user's configured workout type
+      description: >
+        Sends the ZWO file as a cycling event. WORKOUT and NOTE are supported;
+        RACE and OTHER must be changed in integration settings before scheduling.
+        With upsert=true, the provider updates an existing event with the same
+        UID, including overwriting manual changes. The default preserves
+        create-only behavior. Existing duplicate UIDs and concurrent provider
+        requests require manual review.
       x-required-scope: intervals:write
+      parameters:
+        - in: query
+          name: upsert
+          required: false
+          schema: { type: boolean, default: false }
       requestBody:
         required: true
         content:
@@ -341,7 +353,7 @@ paths:
                 zwo_xml: { type: string, minLength: 1, maxLength: 524288 }
       responses:
         '200':
-          description: Created provider event identifier
+          description: Created or, when upserting, updated provider event identifier
           content:
             application/json:
               schema:
@@ -976,6 +988,7 @@ paths:
         - Training
       operationId: createActual
       summary: Save a training day
+      description: Rejects a new entry when this user already has an entry on that date.
       requestBody:
         required: true
         content:
@@ -992,17 +1005,69 @@ paths:
                 required:
                   - message
                   - id
+                  - revision
                 properties:
                   message:
                     type: string
                   id:
                     type: integer
+                  revision:
+                    type: string
+                    description: Opaque content version for If-Match.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A training entry already exists for this user and date.
         '500':
           $ref: '#/components/responses/ServerError'
+  '/api/actuals/by-date/{date}':
+    patch:
+      tags: [Training]
+      operationId: patchActualByDate
+      summary: Atomically merge fields or append gym sets for a day
+      x-required-scope: metriccore:write
+      description: >
+        Nested objects merge and arrays replace. Gym volume is computed, not
+        writable via this endpoint. With append=true, changes.gym.sets
+        is appended atomically. Creates the day if absent. Existing duplicate
+        rows or invalid legacy data are not changed and return 409. Appends
+        are not idempotent and must not be blindly retried.
+      parameters:
+        - in: path
+          name: date
+          required: true
+          schema: { type: string, format: date }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [changes]
+              additionalProperties: false
+              properties:
+                changes: { type: object, description: Partial actuals without date. }
+                append: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Updated entry and before/after fields
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [date, id, before, after]
+                properties:
+                  date: { type: string, format: date }
+                  id: { type: integer }
+                  before: { type: object }
+                  after: { type: object }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: Ambiguous or incompatible stored data, or concurrent changes. }
+        '413': { description: Resulting entry exceeds the size limit. }
+        '500': { $ref: '#/components/responses/ServerError' }
   '/api/actuals/{id}':
     get:
       tags:
@@ -1032,12 +1097,20 @@ paths:
         - Training
       operationId: updateActual
       summary: Replace a training day
+      description: >
+        Send the quoted revision from the last read in If-Match to reject stale
+        replacements. Omitting it preserves legacy unconditional behavior and
+        cannot prevent lost updates. A date change cannot create a duplicate.
       parameters:
         - name: id
           in: path
           required: true
           schema:
             type: integer
+        - name: If-Match
+          in: header
+          required: false
+          schema: { type: string, example: '"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"' }
       requestBody:
         required: true
         content:
@@ -1054,17 +1127,23 @@ paths:
                 required:
                   - message
                   - changes
+                  - revision
                 properties:
                   message:
                     type: string
                   changes:
                     type: integer
+                  revision:
+                    type: string
+                    description: Opaque content version after the update.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: Stale revision or another entry already exists on the destination date.
         '500':
           $ref: '#/components/responses/ServerError'
     delete:
@@ -1072,12 +1151,17 @@ paths:
         - Training
       operationId: deleteActual
       summary: Delete a training day
+      description: Send the quoted revision in If-Match to reject stale deletes. Legacy deletes without it remain unconditional.
       parameters:
         - name: id
           in: path
           required: true
           schema:
             type: integer
+        - name: If-Match
+          in: header
+          required: false
+          schema: { type: string, example: '"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"' }
       responses:
         '200':
           description: Success
@@ -1097,6 +1181,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: The entry changed since it was read.
         '500':
           $ref: '#/components/responses/ServerError'
 
@@ -2140,6 +2226,7 @@ components:
         - user_id
         - date
         - data
+        - revision
       properties:
         id:
           type: integer
@@ -2148,6 +2235,9 @@ components:
         date:
           type: string
           format: date
+        revision:
+          type: [string, 'null']
+          description: Opaque content version; null for malformed or inconsistent stored data.
         data:
           $ref: '#/components/schemas/DailyActuals'
     ActualPage:
@@ -2155,7 +2245,12 @@ components:
       required:
         - items
         - pagination
+        - actuals_write_version
       properties:
+        actuals_write_version:
+          type: integer
+          const: 1
+          description: Signals support for versioned writes and atomic duplicate prevention.
         items:
           type: array
           items:
