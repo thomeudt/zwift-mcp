@@ -243,12 +243,55 @@ export async function getCoachingContext(
         return [
           { date: event.date, event_id: event.id, kind: 'external_event_without_saved_plan' },
         ];
+      if (saved.version === 'DAY_PLAN v2') {
+        const sessions = Array.isArray(saved.sessions) ? saved.sessions : [];
+        const linked = sessions.some((session: unknown) => {
+          const link = obj(obj(session)?.workout_link);
+          return (
+            link?.provider === 'intervals' &&
+            typeof link.uid === 'string' &&
+            link.event_id === event.id &&
+            link.uid === event.uid
+          );
+        });
+        return linked
+          ? []
+          : [
+              {
+                date: event.date,
+                event_id: event.id,
+                kind: 'external_event_without_explicit_v2_link',
+              },
+            ];
+      }
       if (obj(saved.ride)?.planned === false)
         return [{ date: event.date, event_id: event.id, kind: 'external_event_on_non_ride_day' }];
       return [];
     }) ?? null;
   if (events && discrepancies) {
     for (const plan of core.value.planning.upcoming) {
+      if (plan.version === 'DAY_PLAN v2') {
+        const sessions = Array.isArray(plan.sessions) ? plan.sessions : [];
+        for (const session of sessions) {
+          const link = obj(obj(session)?.workout_link);
+          if (
+            typeof plan.date === 'string' &&
+            link?.provider === 'intervals' &&
+            typeof link.uid === 'string' &&
+            typeof link.event_id === 'number' &&
+            !events.some(
+              (event) =>
+                event.date === plan.date && event.id === link.event_id && event.uid === link.uid,
+            )
+          )
+            discrepancies.push({
+              date: plan.date,
+              event_id: link.event_id,
+              kind: 'linked_v2_event_not_seen_on_plan_date',
+            });
+        }
+        continue;
+      }
       if (
         obj(plan.ride)?.planned === true &&
         typeof plan.date === 'string' &&
@@ -358,6 +401,8 @@ export async function getCoachingContext(
           core.value.cycling.manual_observations?.find((item) => finite(item.rpe) !== null) ?? null,
       },
       manual_observations: core.value.cycling.manual_observations,
+      v2_sessions: core.value.cycling.v2_sessions ?? null,
+      v2_sessions_truncated: core.value.cycling.v2_sessions_truncated ?? null,
       scheduled_workouts: events?.slice(0, 50) ?? null,
     },
     strength: core.value.strength,
@@ -377,7 +422,7 @@ export async function getCoachingContext(
       duplicate_dates: core.value.data_quality.duplicate_dates,
       invalid_records: core.value.data_quality.invalid_records,
       activity_matching:
-        'MetricCore manual ride records and Intervals activities are shown separately; matching is not established.',
+        'MetricCore and Intervals activities are shown separately. Only explicit provider references identify linked v2 activities; no matching is inferred.',
       activity_timestamps_missing: rawActivities ? missingTimestamps : null,
       invalid_activity_metrics: invalidActivityMetrics?.slice(0, 100) ?? null,
       invalid_activity_metrics_truncated: invalidActivityMetrics

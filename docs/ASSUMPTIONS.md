@@ -98,6 +98,22 @@
 - Masterplan reads and the dashboard can create an initial MetricCore snapshot
   on first access. The corresponding MCP tools therefore are not annotated
   `readOnly`, although they do not alter plan contents.
+- Session v2 is experimental. MetricCore advertises `write_access` as
+  `experimental`; MCP blocks v2 mutations by default, checks capabilities
+  for the specific operation and version before each mutation and refuses missing approval. The optional
+  `SESSION_V2_ALLOW_EXPERIMENTAL_WRITES=true` is for isolated synthetic tests
+  only and is not production approval. The v2 proposal and exercise registry
+  tools may initialize backend storage, so they are not annotated `readOnly`.
+- The v2 workout preview includes the exact local ZWO, plan revision, account,
+  category and last operation. Upload and deletion require explicit approval
+  of that snapshot; changed operation state or plan revision causes a conflict.
+  Recovery identifies the reviewed operation. Network failures and malformed
+  success responses require status inspection, not automatic retry. Manual
+  release does not establish the external outcome; delayed writes remain possible.
+- Coaching keeps legacy strength progression separate from v2 session records.
+  V2 plan/actual and provider relationships use only explicit IDs; activities
+  from different sources remain separate and must not be added together.
+  Historical references exclude MetricCore actuals and measurements.
 - HTTP tests use synthetic responses based on the specifications. No private
   training data was recorded. Live login, device synchronization, and
   production writes require configured accounts.

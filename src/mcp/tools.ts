@@ -68,11 +68,15 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     resourceUri?: string,
   ) {
     const read = mode === 'read' || mode === 'local';
-    const initializesMasterplan = [
+    const initializesStorage = [
       'start_planning_interview',
       'get_masterplan',
       'get_masterplan_history',
       'coach_dashboard',
+      'get_exercise_registry_v2',
+      'propose_plan_v2',
+      'preview_session_workout_v2',
+      'get_session_workout_status_v2',
     ].includes(name);
     const schema = z.strictObject(shape);
     server.registerTool(
@@ -83,7 +87,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
         ...(name === 'get_coaching_context' ? { outputSchema: coachingContextOutput } : {}),
         ...(resourceUri ? { _meta: { ui: { resourceUri } } } : {}),
         annotations: {
-          readOnlyHint: read && !initializesMasterplan,
+          readOnlyHint: read && !initializesStorage,
           openWorldHint: mode !== 'local',
           destructiveHint:
             mode === 'delete' ||
@@ -94,6 +98,9 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
             name === 'save_actuals_v2' ||
             name === 'set_workout_link_v2' ||
             name === 'move_plan_v2' ||
+            name === 'sync_session_workout_v2' ||
+            name === 'reconcile_session_workout_v2' ||
+            name === 'release_session_workout_v2' ||
             name === 'log_write' ||
             name === 'gym_append_sets' ||
             name === 'workout_schedule' ||
@@ -329,6 +336,12 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     () => metric.sessionCapabilities(),
   );
   add(
+    'get_exercise_registry_v2',
+    'Read the complete exercise catalog, variants and this user’s personal exercises. Use explicit returned IDs when planning or recording; never infer identity from a name alone.',
+    {},
+    () => metric.exerciseRegistry(),
+  );
+  add(
     'get_session_timeline_v2',
     'Read a paginated, user-scoped timeline containing explicitly labelled legacy and v2 days. Preserve each format; do not infer missing values or convert legacy days. Pages are not a snapshot across requests.',
     {
@@ -345,6 +358,21 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     'Read a DAY_PLAN v2 and its revision. Legacy days return a conflict and must not be converted automatically.',
     { date: date.default(today) },
     ({ date }) => metric.sessionDay('plans', date),
+  );
+  add(
+    'propose_plan_v2',
+    'Show the complete DAY_PLAN v2 proposal and current plan for explicit user approval without saving. Read get_plan_v2 first and pass its revision. Saving the proposal changes only the local plan, not actuals or external workouts. If the card is unavailable, show the full proposal and obtain consent before save_plan_v2.',
+    { plan: planV2, revision: z.int().nonnegative(), reason: z.string().trim().min(1).max(1000) },
+    async ({ plan, revision, reason }) => {
+      const current = await metric.sessionDay('plans', plan.date);
+      if (current.revision !== revision)
+        throw new PublicError(
+          'Session plan changed. Read the current plan and prepare a new proposal.',
+        );
+      return { proposal: plan, current: { plan: current.day, revision: current.revision }, reason };
+    },
+    'read',
+    planAppUri,
   );
   add(
     'save_plan_v2',
@@ -379,6 +407,118 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     { date, session_id: sessionIdV2, link: workoutLinkV2.nullable(), revision: z.int().positive() },
     ({ date, session_id, link, revision }) =>
       metric.setSessionWorkoutLink(date, session_id, link, revision),
+    'write',
+  );
+  add(
+    'preview_session_workout_v2',
+    'Read the complete linked local workout, session, plan revision, current Intervals account and operation status. Show all details to the user before requesting explicit approval. Missing start time means 00:00. This does not write to Intervals.',
+    { date, session_id: sessionIdV2 },
+    ({ date, session_id }) => metric.previewSessionWorkout(date, session_id),
+  );
+  add(
+    'get_session_workout_status_v2',
+    'Inspect a session workout operation and its exact account, event and operation identities. Inflight or uncertain outcomes must not be blindly retried.',
+    { date, session_id: sessionIdV2 },
+    ({ date, session_id }) => metric.sessionWorkoutStatus(date, session_id),
+  );
+  add(
+    'sync_session_workout_v2',
+    'Only after preview_session_workout_v2 and explicit user approval, upload or update that local session workout using the reviewed revision, account and workout type. This writes to Intervals and can overwrite manual edits. On any uncertain result inspect status; never automatically retry.',
+    {
+      date,
+      session_id: sessionIdV2,
+      revision: z.int().positive(),
+      athlete_id: z.string().min(1),
+      workout_type: z.enum(['WORKOUT', 'NOTE']),
+      reviewed_operation: z
+        .object({
+          operation_id: z.string().min(1),
+          state: z.enum(['prepared', 'inflight', 'uncertain', 'failed', 'completed', 'released']),
+        })
+        .strict()
+        .nullable()
+        .describe('Operation ID and state from the preview, or null when no operation exists.'),
+      confirmed: z.literal(true),
+    },
+    ({ date, session_id, revision, athlete_id, workout_type, reviewed_operation }) =>
+      metric.syncSessionWorkout(
+        date,
+        session_id,
+        revision,
+        athlete_id,
+        workout_type,
+        reviewed_operation,
+      ),
+    'write',
+  );
+  add(
+    'delete_session_workout_v2',
+    'Only after previewing and explicitly approving the exact account, UID and event ID, delete the linked Intervals event. The local workout remains. An uncertain result requires inspection; never automatically retry.',
+    {
+      date,
+      session_id: sessionIdV2,
+      revision: z.int().positive(),
+      athlete_id: z.string().min(1),
+      uid: z.string().min(1),
+      event_id: z.int().positive(),
+      reviewed_operation: z
+        .object({
+          operation_id: z.string().min(1),
+          state: z.enum(['prepared', 'inflight', 'uncertain', 'failed', 'completed', 'released']),
+        })
+        .strict()
+        .nullable()
+        .describe('Operation ID and state from the preview, or null when no operation exists.'),
+      confirmed: z.literal(true),
+    },
+    ({ date, session_id, revision, athlete_id, uid, event_id, reviewed_operation }) =>
+      metric.deleteSessionWorkout(
+        date,
+        session_id,
+        revision,
+        athlete_id,
+        uid,
+        event_id,
+        reviewed_operation,
+      ),
+    'delete',
+  );
+  add(
+    'reconcile_session_workout_v2',
+    'After explicitly inspecting and approving the event ID, ask MetricCore to reconcile an uncertain operation. It verifies the original provider account and exact event or deletion; ZWO normalization may prevent a match. Does not write to Intervals.',
+    {
+      date,
+      session_id: sessionIdV2,
+      operation_id: z.string().min(1),
+      event_id: z.int().positive(),
+      confirmed: z.literal(true),
+    },
+    ({ date, session_id, event_id, operation_id }) =>
+      metric.reconcileSessionWorkout(date, session_id, event_id, operation_id),
+    'write',
+  );
+  add(
+    'cancel_prepared_session_workout_v2',
+    'After explicit approval, cancel the specified prepared operation before any provider write begins. This cannot cancel an inflight or uncertain operation.',
+    { date, session_id: sessionIdV2, operation_id: z.string().min(1), confirmed: z.literal(true) },
+    ({ date, session_id, operation_id }) =>
+      metric.cancelPreparedSessionWorkout(date, session_id, operation_id),
+    'write',
+  );
+  add(
+    'release_session_workout_v2',
+    'Only after the user inspects the original provider account, stops prior server processes, explicitly acknowledges that delayed writes may still happen, and approves releasing this operation. This does not confirm the provider outcome or retry the write.',
+    {
+      date,
+      session_id: sessionIdV2,
+      operation_id: z.string().min(1),
+      confirmed: z.literal(true),
+      provider_inspected: z.literal(true),
+      prior_processes_stopped: z.literal(true),
+      acknowledge_delayed_write: z.literal(true),
+    },
+    ({ date, session_id, operation_id }) =>
+      metric.releaseSessionWorkout(date, session_id, operation_id),
     'write',
   );
   add(
