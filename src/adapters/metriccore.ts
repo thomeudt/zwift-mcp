@@ -1,5 +1,11 @@
-import { dailyPlan, type DailyPlan, compareDay } from '../engine/dailyPlan.js';
+import {
+  dailyPlan,
+  type DailyPlan,
+  type PlanTargetOperation,
+  compareDay,
+} from '../engine/dailyPlan.js';
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
 import { PublicError } from '../config.js';
 import {
   actualsV2,
@@ -15,7 +21,17 @@ const str = z.string().optional(),
   bool = z.boolean().optional();
 const object = z.record(z.string(), z.unknown());
 const dailyRevision = z.int().nonnegative();
+function parseDailyPlan(value: unknown): DailyPlan {
+  const parsed = dailyPlan.parse(value);
+  if (!isDeepStrictEqual(parsed, value)) {
+    throw new PublicError(
+      'The daily plan contains historical fields that cannot be safely preserved.',
+    );
+  }
+  return parsed;
+}
 const existingRevision = dailyRevision.positive();
+export const actualRevision = z.string().regex(/^(?:0|[a-f0-9]{64})$/);
 const coachingContext = z.object({
   as_of: z.iso.date(),
   history: z.object({ from: z.iso.date(), to: z.iso.date() }),
@@ -146,8 +162,14 @@ export type ScheduledWorkout = {
 };
 const page = z.object({
   items: z.array(
-    z.object({ id: z.int(), date: z.iso.date(), data: z.looseObject({ date: z.iso.date() }) }),
+    z.object({
+      id: z.int(),
+      date: z.iso.date(),
+      data: z.looseObject({ date: z.iso.date() }),
+      revision: actualRevision.nullable().optional(),
+    }),
   ),
+  actuals_write_version: z.number().optional(),
   pagination: z.object({ hasMore: z.boolean(), nextOffset: z.int().nullable() }),
 });
 type Row = z.infer<typeof page>['items'][number];
@@ -183,6 +205,10 @@ export class MetricCore {
       if (error.success && error.data.code === 'SESSION_V2_UPGRADE_REQUIRED')
         throw new PublicError(
           'This date or range contains v2 sessions. Use the versioned session tools; do not overwrite or project it as v1.',
+        );
+      if (error.success && error.data.code === 'PLAN_UNKNOWN_FIELDS')
+        throw new PublicError(
+          'The plan contains historical fields that must be retained unchanged. Do not retry by overwriting them.',
         );
     }
     if (path.startsWith('training/masterplan')) {
@@ -367,12 +393,13 @@ export class MetricCore {
         new URLSearchParams({ limit: String(limit), offset: String(offset) }),
     );
   }
-  async savePlan(plan: DailyPlan, revision: number) {
+  async savePlan(plan: DailyPlan, revision: number, targetOperations?: PlanTargetOperation[]) {
     const expected = dailyRevision.parse(revision);
-    const result = await this.call('daily-plans/' + plan.date, 'PUT', plan, {
+    const body = targetOperations ? { plan, targetOperations } : plan;
+    const result = await this.call('daily-plans/' + plan.date, 'PUT', body, {
       'If-Match': String(expected),
     });
-    const saved = dailyPlan.parse(result.plan);
+    const saved = parseDailyPlan(result.plan);
     const savedRevision = existingRevision.parse(result.revision);
     if (saved.date !== plan.date) throw new PublicError('Unexpected saved plan date.');
     return { date: saved.date, status: saved.status, plan: saved, revision: savedRevision };
@@ -546,7 +573,7 @@ export class MetricCore {
   }
   async getPlan(date: string) {
     const result = await this.call('daily-plans/' + date);
-    const plan = dailyPlan.nullable().parse(result.plan);
+    const plan = result.plan === null ? null : parseDailyPlan(result.plan);
     const revision = dailyRevision.parse(result.revision);
     if (plan && plan.date !== date) throw new PublicError('Unexpected plan date.');
     if (!!plan !== revision > 0) throw new PublicError('Inconsistent daily plan revision.');
@@ -556,7 +583,7 @@ export class MetricCore {
     if (Date.parse(to) - Date.parse(from) >= 366 * 86400000)
       throw new PublicError('Select at most 366 days.');
     const result = await this.call('daily-plans?' + new URLSearchParams({ from, to }));
-    const items = z.array(dailyPlan).parse(result.items);
+    const items = z.array(z.unknown()).parse(result.items).map(parseDailyPlan);
     const revisions = z.record(z.iso.date(), existingRevision).parse(result.revisions);
     if (items.some((plan) => !Object.hasOwn(revisions, plan.date)))
       throw new PublicError('Missing daily plan revision.');
@@ -576,9 +603,9 @@ export class MetricCore {
       { destination, targetRevision: dailyRevision.parse(targetRevision), swap },
       { 'If-Match': String(existingRevision.parse(revision)) },
     );
-    const plan = dailyPlan.parse(result.plan);
+    const plan = parseDailyPlan(result.plan);
     const savedRevision = existingRevision.parse(result.revision);
-    const swappedPlan = dailyPlan.nullable().parse(result.swappedPlan);
+    const swappedPlan = result.swappedPlan === null ? null : parseDailyPlan(result.swappedPlan);
     const swappedRevision = existingRevision.nullable().parse(result.swappedRevision);
     if (
       plan.date !== destination ||
@@ -643,10 +670,41 @@ export class MetricCore {
       offset = next;
     }
   }
-  async write(date: string, patch: z.infer<typeof changes>, append = false) {
+  async actualsState(date: string) {
+    const query = new URLSearchParams({ from: date, to: date, limit: '2', offset: '0' });
+    const result = page.parse(await this.call('actuals?' + query));
+    if (result.actuals_write_version !== 2)
+      throw new PublicError(
+        'Revision-checked training updates require the updated MetricCore backend.',
+      );
+    if (result.items.length > 1 || result.pagination.hasMore)
+      throw new PublicError('The date has multiple records. Review the records before editing.');
+    const item = result.items[0] ?? null;
+    if (item && !item.revision)
+      throw new PublicError(
+        'The training record has no valid revision and cannot be safely edited.',
+      );
+    return { date, item, revision: item?.revision ?? '0' };
+  }
+  async write(date: string, patch: z.infer<typeof changes>, revision: string, append = false) {
+    actualRevision.parse(revision);
+    await this.actualsState(date);
     const result = z
-      .object({ date: z.iso.date(), id: z.int(), before: object, after: object })
-      .parse(await this.call('actuals/by-date/' + date, 'PATCH', { changes: patch, append }));
+      .object({
+        date: z.iso.date(),
+        id: z.int(),
+        before: object,
+        after: object,
+        revision: actualRevision,
+      })
+      .parse(
+        await this.call(
+          'actuals/by-date/' + date,
+          'PATCH',
+          { changes: patch, append },
+          { 'If-Match': `"${revision}"` },
+        ),
+      );
     if (result.date !== date) throw new PublicError('Unexpected updated training date.');
     return result;
   }

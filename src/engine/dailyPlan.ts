@@ -2,23 +2,23 @@ import { z } from 'zod';
 
 const text = z.string();
 const examples = z.array(text).min(1);
-export const dailyPlan = z.strictObject({
+export const dailyPlan = z.looseObject({
   version: z.literal('DAY_PLAN v1'),
   date: z.iso.date(),
   status: z.enum(['planned', 'updated']),
-  gym: z.strictObject({
+  gym: z.looseObject({
     planned: z.boolean(),
     start_time: text,
     session_type: text,
     targets: z.array(
-      z.strictObject({ exercise: text, sets: text, load: text, RIR: text, tempo: text }),
+      z.looseObject({ exercise: text, sets: text, load: text, RIR: text, tempo: text }),
     ),
   }),
-  ride: z.strictObject({
+  ride: z.looseObject({
     planned: z.boolean(),
     window: text,
     type: text,
-    targets: z.strictObject({
+    targets: z.looseObject({
       duration_min: z.number(),
       NP_W: z.number(),
       cadence_rpm: z.number(),
@@ -26,17 +26,17 @@ export const dailyPlan = z.strictObject({
       RPE: z.number(),
     }),
   }),
-  nutrition: z.strictObject({
-    pre_gym: z.strictObject({ desc: text, examples }),
-    lunch_hint: z.strictObject({ canteen: text, tips: examples }),
-    day_targets: z.strictObject({
+  nutrition: z.looseObject({
+    pre_gym: z.looseObject({ desc: text, examples }),
+    lunch_hint: z.looseObject({ canteen: text, tips: examples }),
+    day_targets: z.looseObject({
       protein_g: z.number(),
       carbs_g: z.number(),
       fat_g: z.number(),
       notes: text,
     }),
   }),
-  supps: z.strictObject({
+  supps: z.looseObject({
     creatine_5g: z.boolean(),
     citrulline_malat: z.boolean(),
     caffeine: z.boolean(),
@@ -44,6 +44,22 @@ export const dailyPlan = z.strictObject({
   plan_notes: text,
 });
 export type DailyPlan = z.infer<typeof dailyPlan>;
+
+const target = z.strictObject({ exercise: text, sets: text, load: text, RIR: text, tempo: text });
+const targetChanges = target.partial().refine((value) => Object.keys(value).length > 0);
+const targetIndex = z.int().nonnegative();
+export const planTargetOperations = z
+  .array(
+    z.discriminatedUnion('op', [
+      z.strictObject({ op: z.literal('update'), index: targetIndex, changes: targetChanges }),
+      z.strictObject({ op: z.literal('insert'), index: targetIndex, target }),
+      z.strictObject({ op: z.literal('move'), index: targetIndex, to: targetIndex }),
+      z.strictObject({ op: z.literal('remove'), index: targetIndex }),
+    ]),
+  )
+  .min(1)
+  .max(1000);
+export type PlanTargetOperation = z.infer<typeof planTargetOperations>[number];
 
 const fields = z.record(z.string(), z.unknown()).nullish();
 const actualDay = z.object({

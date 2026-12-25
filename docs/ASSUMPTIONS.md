@@ -83,12 +83,12 @@
   filtering. Explicit ride changes take precedence over imported values.
   Omitted fields are preserved. `gym.volume_kg` cannot be set directly in
   atomic server-side partial updates.
-- `gym_append_sets` appends sets and defaults to `done=true`. Each call appends
-  the sets again. `log_write` is suitable for corrections and replaces
-  explicitly supplied arrays completely. Writes for the same account are
-  serialized within the instance. MCP uses atomic server-side partial updates
-  for actuals; other clients without version checks can still overwrite newer
-  changes.
+- `gym_append_sets` appends sets and defaults to `done=true`. `log_get` supplies
+  the required revision for both append and `log_write`; a stale revision is
+  rejected. An uncertain append must be checked before retrying. Existing
+  arrays are not implicitly replaced by partial updates. Writes for the same
+  account are serialized within an MCP instance, while MetricCore enforces
+  revisions across clients.
 - MetricCore validates newly written known quantities as nonnegative, sleep as
   0–24 hours, and RPE as 0–10. Missing values and empty partial sets remain
   possible; unchanged legacy values and backup restores are preserved. MCP

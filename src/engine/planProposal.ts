@@ -1,6 +1,6 @@
 import { PublicError } from '../config.js';
 import type { MetricCore } from '../adapters/metriccore.js';
-import type { DailyPlan } from './dailyPlan.js';
+import type { DailyPlan, PlanTargetOperation } from './dailyPlan.js';
 
 type Training = { date: string; data: Record<string, unknown> };
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -58,6 +58,7 @@ export async function proposePlan(
   plan: DailyPlan,
   revision: number,
   reason: string,
+  targetOperations?: PlanTargetOperation[],
 ) {
   const current = await metric.getPlan(plan.date);
   if (current.revision !== revision)
@@ -74,11 +75,12 @@ export async function proposePlan(
     comparable: comparableTraining(plan, rows),
     reason,
     has_actuals,
+    ...(targetOperations ? { targetOperations } : {}),
   };
 }
 
 export function proposalText(result: Awaited<ReturnType<typeof proposePlan>>) {
-  const { proposal, current, comparable, reason, has_actuals } = result;
+  const { proposal, current, comparable, reason, has_actuals, targetOperations } = result;
   const gym = proposal.gym.planned
     ? proposal.gym.targets
         .map((target) => `- ${target.exercise}: ${target.sets}, ${target.load}, RIR ${target.RIR}`)
@@ -99,6 +101,9 @@ export function proposalText(result: Awaited<ReturnType<typeof proposePlan>>) {
     gym,
     `Rad: ${ride}`,
     changed,
+    targetOperations
+      ? `Übungsoperationen: ${JSON.stringify(targetOperations)}. Entfernen löscht auch Zusatzdaten der Übung.`
+      : '',
     comparable
       ? `Letztes vergleichbares Training: ${comparable.date} ${comparable.session_type}: ${JSON.stringify(comparable.sets)}`
       : 'Kein vergleichbares Training gefunden.',

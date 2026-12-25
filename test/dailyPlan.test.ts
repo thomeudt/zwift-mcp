@@ -53,12 +53,10 @@ it('handles missing days, rest days and unstructured set prescriptions', () => {
   });
   expect(() => compareDay(date, plan, { date: '2026-01-01' })).toThrow();
 });
-it('rejects invalid date, version and unexpected fields', () => {
-  for (const patch of [
-    { date: '2026-02-29' },
-    { version: 'DAILY_ACTUALS v1' },
-    { user_id: 'foreign' },
-    { status: 'done' },
-  ])
+it('rejects invalid date, version and status while retaining historical fields', () => {
+  for (const patch of [{ date: '2026-02-29' }, { version: 'DAILY_ACTUALS v1' }, { status: 'done' }])
     expect(dailyPlan.safeParse({ ...plan, ...patch }).success).toBe(false);
+  expect(dailyPlan.parse({ ...plan, historical: { keep: true } }).historical).toEqual({
+    keep: true,
+  });
 });

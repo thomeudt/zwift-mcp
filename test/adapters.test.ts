@@ -8,6 +8,7 @@ import { actualsV2, planV2 } from '../src/engine/sessionV2.js';
 import { config } from './config.js';
 
 const date = '2026-03-10';
+const revision = 'a'.repeat(64);
 const sets = [{ exercise: 'Squat', reps: 8, load: 60 }];
 const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => 'upstream-access');
 const intervals = new Intervals(metric);
@@ -15,6 +16,16 @@ const authorization = { authorization: 'Bearer upstream-access' };
 const api = () => nock(config.METRICCORE_BASE_URL, { reqheaders: authorization });
 const connected = (scope: nock.Scope) =>
   scope.get('/api/integrations/intervals/config').reply(200, { connected: true });
+const actualsReady = (count = 1) =>
+  api()
+    .get('/api/actuals')
+    .query({ from: date, to: date, limit: '2', offset: '0' })
+    .times(count)
+    .reply(200, {
+      actuals_write_version: 2,
+      items: [{ id: 42, date, data: { date }, revision }],
+      pagination: { hasMore: false, nextOffset: null },
+    });
 
 it('uses separate v2 sessions with revisions, explicit links and retry-safe imports', async () => {
   const plan = planV2.parse({
@@ -68,12 +79,72 @@ it('distinguishes a v2 upgrade requirement from an ordinary v1 conflict', async 
   const scope = api()
     .get(`/api/daily-plans/${date}`)
     .reply(409, { error: 'upgrade', code: 'SESSION_V2_UPGRADE_REQUIRED' })
-    .patch(`/api/actuals/by-date/${date}`)
+    .get('/api/actuals')
+    .query({ from: date, to: date, limit: '2', offset: '0' })
     .reply(409, { error: 'upgrade', code: 'SESSION_V2_UPGRADE_REQUIRED' });
   await expect(metric.getPlan(date)).rejects.toThrow('Use the versioned session tools');
-  await expect(metric.write(date, { sleep_h: 8 })).rejects.toThrow(
+  await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow(
     'Use the versioned session tools',
   );
+  scope.done();
+});
+
+it('reports protected historical plan fields without suggesting an overwrite', async () => {
+  const plan = dailyPlan.parse(JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')));
+  const scope = api()
+    .put('/api/daily-plans/' + plan.date)
+    .reply(409, { error: 'protected', code: 'PLAN_UNKNOWN_FIELDS' });
+  await expect(metric.savePlan(plan, 1)).rejects.toThrow('historical fields');
+  scope.done();
+});
+
+it('preserves historical fields when reading and saving a v1 plan', async () => {
+  const plan = dailyPlan.parse(JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')));
+  const legacy = {
+    ...plan,
+    custom: { keep: true },
+    gym: {
+      ...plan.gym,
+      targets: plan.gym.targets.map((target) => ({ ...target, vendor: { keep: true } })),
+    },
+  };
+  const updated = { ...legacy, plan_notes: 'updated' };
+  const scope = api()
+    .get(`/api/daily-plans/${plan.date}`)
+    .reply(200, { plan: legacy, revision: 1 })
+    .put(
+      `/api/daily-plans/${plan.date}`,
+      (body: unknown) => JSON.stringify(body) === JSON.stringify(updated),
+    )
+    .matchHeader('if-match', '1')
+    .reply(200, { plan: updated, revision: 2 });
+  expect((await metric.getPlan(plan.date)).plan).toEqual(legacy);
+  expect((await metric.savePlan(updated, 1)).plan).toEqual(updated);
+  scope.done();
+});
+
+it('sends explicit target operations with the expected plan revision', async () => {
+  const plan = dailyPlan.parse(JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')));
+  const targetOperations = [{ op: 'remove' as const, index: 0 }];
+  const scope = api()
+    .put(
+      `/api/daily-plans/${plan.date}`,
+      (body: unknown) => JSON.stringify(body) === JSON.stringify({ plan, targetOperations }),
+    )
+    .matchHeader('if-match', '5')
+    .reply(200, { plan, revision: 6 });
+  expect((await metric.savePlan(plan, 5, targetOperations)).revision).toBe(6);
+  scope.done();
+});
+
+it('fails closed rather than silently dropping an unsupported historical key', async () => {
+  const plan = JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8'));
+  Object.defineProperty(plan.gym.targets[0], '__proto__', {
+    value: { historical: true },
+    enumerable: true,
+  });
+  const scope = api().get(`/api/daily-plans/${plan.date}`).reply(200, { plan, revision: 1 });
+  await expect(metric.getPlan(plan.date)).rejects.toThrow('cannot be safely preserved');
   scope.done();
 });
 
@@ -138,6 +209,7 @@ it('provides actionable set-type errors without exposing other upstream errors',
 });
 
 it('reports safe field-level validation errors and hides unrelated upstream details', async () => {
+  const ready = actualsReady(3);
   const scope = api()
     .patch('/api/actuals/by-date/' + date)
     .reply(400, { error: 'Invalid value at ride.RPE' })
@@ -145,16 +217,17 @@ it('reports safe field-level validation errors and hides unrelated upstream deta
     .reply(400, { error: 'Invalid value at gym.sets[].reps' })
     .patch('/api/actuals/by-date/' + date)
     .reply(400, { error: 'sensitive internal detail' });
-  await expect(metric.write(date, { ride: { RPE: 11 } })).rejects.toThrow(
+  await expect(metric.write(date, { ride: { RPE: 11 } }, revision)).rejects.toThrow(
     'Invalid value at ride.RPE',
   );
   await expect(
-    metric.write(date, { gym: { sets: [{ exercise: 'Row', reps: -1 }] } }),
+    metric.write(date, { gym: { sets: [{ exercise: 'Row', reps: -1 }] } }, revision),
   ).rejects.toThrow('Invalid value at gym.sets[].reps');
-  await expect(metric.write(date, { ride: { RPE: 11 } })).rejects.toThrow(
+  await expect(metric.write(date, { ride: { RPE: 11 } }, revision)).rejects.toThrow(
     'Invalid training update. Check its fields.',
   );
   scope.done();
+  ready.done();
 });
 
 it('reads revisions separately and saves only with the supplied expected revision', async () => {
@@ -166,10 +239,16 @@ it('reads revisions separately and saves only with the supplied expected revisio
     .reply(200, { plan: null, revision: 0 })
     .get('/api/daily-plans?from=' + plan.date + '&to=2026-03-11')
     .reply(200, { items: [plan], revisions: { [plan.date]: 42 } })
-    .put('/api/daily-plans/' + plan.date, plan)
+    .put(
+      '/api/daily-plans/' + plan.date,
+      (body: unknown) => JSON.stringify(body) === JSON.stringify(plan),
+    )
     .matchHeader('if-match', '42')
     .reply(200, { plan, revision: 43 })
-    .put('/api/daily-plans/' + plan.date, plan)
+    .put(
+      '/api/daily-plans/' + plan.date,
+      (body: unknown) => JSON.stringify(body) === JSON.stringify(plan),
+    )
     .matchHeader('if-match', '42')
     .reply(409, { error: 'conflict' })
     .put('/api/daily-plans/2026-03-11')
@@ -261,6 +340,7 @@ it('rejects missing or inconsistent revision metadata instead of writing uncondi
 });
 
 it('uses MetricCore for per-user Intervals configuration and ride import without identity headers', async () => {
+  const ready = actualsReady();
   const calls = connected(api())
     .get('/api/integrations/intervals/activities/i42')
     .reply(200, {
@@ -284,10 +364,14 @@ it('uses MetricCore for per-user Intervals configuration and ride import without
       id: 42,
       before: { ride: { NP_W: null } },
       after: { ride },
+      revision,
     });
-  expect((await metric.write(date, { ride })).before).toMatchObject({ ride: { NP_W: null } });
+  expect((await metric.write(date, { ride }, revision)).before).toMatchObject({
+    ride: { NP_W: null },
+  });
   calls.done();
   actuals.done();
+  ready.done();
 });
 
 it('refuses Intervals operations when the MetricCore user has no connected account', async () => {
@@ -299,23 +383,67 @@ it('refuses Intervals operations when the MetricCore user has no connected accou
 });
 
 it('appends gym sets while preserving ride fields', async () => {
+  const ready = actualsReady();
   const extra = { exercise: 'Row', reps: 6 };
   const calls = api()
     .patch('/api/actuals/by-date/' + date, { changes: { gym: { sets: [extra] } }, append: true })
+    .matchHeader('if-match', `"${revision}"`)
     .reply(200, {
       date,
       id: 42,
       before: { gym: { sets } },
       after: { gym: { sets: [...sets, extra] } },
+      revision,
     });
-  expect(await metric.write(date, { gym: { sets: [extra] } }, true)).toMatchObject({
+  expect(await metric.write(date, { gym: { sets: [extra] } }, revision, true)).toMatchObject({
     before: { gym: { sets } },
     after: { gym: { sets: [...sets, extra] } },
   });
   calls.done();
+  ready.done();
+});
+
+it('does not send writes to a backend without revision enforcement', async () => {
+  const scope = api()
+    .get('/api/actuals')
+    .query({ from: date, to: date, limit: '2', offset: '0' })
+    .reply(200, {
+      actuals_write_version: 1,
+      items: [],
+      pagination: { hasMore: false, nextOffset: null },
+    });
+  await expect(metric.write(date, { sleep_h: 8 }, '0')).rejects.toThrow(
+    'updated MetricCore backend',
+  );
+  scope.done();
+});
+
+it('returns an absent-day revision and refuses ambiguous dates', async () => {
+  const scope = api()
+    .get('/api/actuals')
+    .query({ from: date, to: date, limit: '2', offset: '0' })
+    .reply(200, {
+      actuals_write_version: 2,
+      items: [],
+      pagination: { hasMore: false, nextOffset: null },
+    })
+    .get('/api/actuals')
+    .query({ from: date, to: date, limit: '2', offset: '0' })
+    .reply(200, {
+      actuals_write_version: 2,
+      items: [
+        { id: 1, date, data: { date }, revision },
+        { id: 2, date, data: { date }, revision },
+      ],
+      pagination: { hasMore: false, nextOffset: null },
+    });
+  expect(await metric.actualsState(date)).toEqual({ date, item: null, revision: '0' });
+  await expect(metric.write(date, { sleep_h: 8 }, '0')).rejects.toThrow('multiple records');
+  scope.done();
 });
 
 it('records a morning check separately and retains it when later actuals arrive', async () => {
+  const ready = actualsReady(3);
   const check = { energy: 'fit', soreness: 'none', discomfort: 'none' };
   const ride = { done: true, NP_W: 190 };
   const calls = api()
@@ -328,9 +456,10 @@ it('records a morning check separately and retains it when later actuals arrive'
       id: 42,
       before: {},
       after: { sleep_h: 8, stress: 'grün', morning_check: check },
+      revision,
     })
     .patch('/api/actuals/by-date/' + date, { changes: { ride }, append: false })
-    .reply(200, { date, id: 42, before: {}, after: { ride } })
+    .reply(200, { date, id: 42, before: {}, after: { ride }, revision })
     .patch('/api/actuals/by-date/' + date, {
       changes: { morning_check: { energy: 'tired' } },
       append: false,
@@ -340,22 +469,28 @@ it('records a morning check separately and retains it when later actuals arrive'
       id: 42,
       before: { morning_check: { energy: 'fit' } },
       after: { morning_check: { energy: 'tired' } },
+      revision,
     });
-  await metric.write(date, { sleep_h: 8, stress: 'grün', morning_check: check });
-  await metric.write(date, { ride });
-  await metric.write(date, { morning_check: { energy: 'tired' } });
+  await metric.write(date, { sleep_h: 8, stress: 'grün', morning_check: check }, revision);
+  await metric.write(date, { ride }, revision);
+  await metric.write(date, { morning_check: { energy: 'tired' } }, revision);
   calls.done();
+  ready.done();
 });
 
 it('rejects ambiguous records and older backends without unsafe fallback', async () => {
+  const ready = actualsReady(2);
   const calls = api()
     .patch('/api/actuals/by-date/' + date)
     .reply(409, { error: 'Multiple entries exist' })
     .patch('/api/actuals/by-date/' + date)
     .reply(404, { error: 'Not found' });
-  await expect(metric.write(date, { sleep_h: 8 })).rejects.toThrow('multiple records');
-  await expect(metric.write(date, { sleep_h: 8 })).rejects.toThrow('updated MetricCore backend');
+  await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow('multiple records');
+  await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow(
+    'updated MetricCore backend',
+  );
   calls.done();
+  ready.done();
 });
 
 it('delegates workout scheduling to the user-linked MetricCore Intervals proxy', async () => {
