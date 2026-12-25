@@ -18,6 +18,54 @@ const planner = new Planner('one', new Intervals(metric), metric);
 const workoutId = (sub: string, original: typeof w, xml: string) =>
   hash(JSON.stringify([sub, original, xml]));
 
+it.each([
+  [{ reference_ftp: null, working_ftp: null }, 250, 250],
+  [{ reference_ftp: 240, working_ftp: null }, 240, 240],
+  [{ reference_ftp: null, working_ftp: 225 }, 250, 225],
+])(
+  'reads profile and zones without initializing missing FTP settings',
+  async (stored, ref, work) => {
+    const reads = scope()
+      .get('/api/integrations/intervals/config')
+      .twice()
+      .reply(200, { connected: true })
+      .get('/api/integrations/intervals/profile')
+      .twice()
+      .reply(200, { profile: { id: 5, ftp: 250, power_zones: [50] } })
+      .get('/api/planner/ftp')
+      .twice()
+      .reply(200, stored);
+    const unexpectedWrite = scope().put('/api/planner/ftp');
+    unexpectedWrite.reply(500, { error: 'Unexpected FTP write' });
+    try {
+      expect(await planner.profile()).toMatchObject({ reference_ftp: ref, working_ftp: work });
+      expect(await planner.zones()).toMatchObject({
+        working_ftp: work,
+        zones: [{ upper_watts: Math.round(work / 2) }],
+      });
+      reads.done();
+    } finally {
+      nock.removeInterceptor(unexpectedWrite);
+    }
+  },
+);
+
+it('reports scaled target metrics relative to working FTP without changing the ZWO', async () => {
+  const original = { name: 'Z2 hour', steps: [{ type: 'steady' as const, sec: 3600, power: 0.7 }] };
+  const xml = zwo(scale(original, 0.9));
+  const id = workoutId('one', original, xml);
+  const calls = scope()
+    .get('/api/planner/ftp')
+    .reply(200, { reference_ftp: 250, working_ftp: 225 })
+    .put('/api/planner/workouts/' + id, { workout_id: id, original, xml })
+    .reply(200, { workout_id: id });
+  const scheduled = await planner.schedule(original, date, 'local', true);
+  expect(scheduled.IF).toBeCloseTo(0.7, 12);
+  expect(scheduled.TSS).toBeCloseTo(49, 10);
+  expect(xml).toContain('Power="0.63"');
+  calls.done();
+});
+
 it('stores and reads planner records in MetricCore and proxies Intervals per user', async () => {
   const xml = zwo(w);
   const localId = workoutId('one', w, xml);

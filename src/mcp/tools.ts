@@ -44,7 +44,7 @@ function summary(name: string, result: Result) {
     'skipped',
   ];
   const values = fields
-    .filter((k) => result[k] !== undefined && result[k] !== null)
+    .filter((k) => result[k] !== undefined && (result[k] !== null || k === 'IF' || k === 'TSS'))
     .map((k) => k + '=' + JSON.stringify(result[k]))
     .join(' ');
   return [name, count, values || (!count ? 'Completed.' : '')].filter(Boolean).join(' ');
@@ -59,6 +59,12 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     resourceUri?: string,
   ) {
     const read = mode === 'read' || mode === 'local';
+    const initializesMasterplan = [
+      'start_planning_interview',
+      'get_masterplan',
+      'get_masterplan_history',
+      'coach_dashboard',
+    ].includes(name);
     const schema = z.strictObject(shape);
     server.registerTool(
       name,
@@ -67,7 +73,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
         inputSchema: schema,
         ...(resourceUri ? { _meta: { ui: { resourceUri } } } : {}),
         annotations: {
-          readOnlyHint: read,
+          readOnlyHint: read && !initializesMasterplan,
           openWorldHint: mode !== 'local',
           destructiveHint:
             mode === 'delete' ||
@@ -75,8 +81,10 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
             name === 'save_daily_plan' ||
             name === 'move_daily_plan' ||
             name === 'log_write' ||
+            name === 'gym_append_sets' ||
+            name === 'workout_schedule' ||
             name === 'athlete_set_ftp',
-          idempotentHint: mode !== 'append',
+          idempotentHint: read,
         },
       },
       async (raw: unknown) => {
@@ -127,14 +135,14 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   }
   add(
     'workout_build',
-    'Validate a cycling workout in FTP fractions (no heart-rate targets), calculate duration, IF and TSS, and generate downloadable ZWO XML.',
+    'Validate a cycling workout in working FTP fractions (no heart-rate targets), estimate duration, IF and TSS, and generate unscaled ZWO XML. Use workout_schedule with rescale=true for the reference FTP. IF and TSS are null for free riding or durations under 30 seconds; they are planned estimates, not measured values.',
     workout.shape,
     (x) => planner.build(workout.parse(x)),
     'write',
   );
   add(
     'workout_schedule',
-    'Schedule a saved or inline workout on Intervals or prepare a local ZWO download. Supply exactly one of workout_id and workout. Reusing the same workout and date updates its Intervals event and can overwrite manual edits.',
+    'Schedule a saved or inline workout on Intervals or prepare a local ZWO download. Supply exactly one of workout_id and workout. Estimated IF and TSS use working FTP when rescaling and are null for free riding or durations under 30 seconds. Reusing the same workout and date updates its Intervals event and can overwrite manual edits.',
     {
       workout_id: identifier.optional(),
       workout: workout.optional(),
@@ -227,7 +235,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   const revision = z.int().min(1).max(2147483647);
   add(
     'start_planning_interview',
-    'Start a stateless, read-only planning interview. Call this first for initial planning or a plan change. Omit mode when the user has not specified it; the tool chooses from the existing plan when possible. Use known, missing and guide to converse before proposing or saving. No write is performed by this tool.',
+    'Start a stateless planning interview. Reading the masterplan may initialize its first snapshot in MetricCore, but this tool does not edit the plan. Call this first for initial planning or a plan change. Omit mode when the user has not specified it; the tool chooses from the existing plan when possible. Use known, missing and guide to converse before proposing or saving.',
     {
       mode: z
         .enum(['initial', 'change'])
@@ -245,7 +253,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'get_masterplan',
-    'Read the selected strategic plan as Markdown. Optionally select a section such as strategy, goals, or training.macrocycle and a historical version.',
+    'Read the selected strategic plan as Markdown. MetricCore may initialize its first snapshot on read. Optionally select a section such as strategy, goals, or training.macrocycle and a historical version.',
     { section: z.string().min(1).max(128).optional(), version: revision.optional() },
     ({ section, version }) => metric.masterplan(section, version),
   );
@@ -263,7 +271,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'get_masterplan_history',
-    'List revision numbers and timestamps for the selected masterplan, newest first. Retrieve a previous revision with get_masterplan.',
+    'List revision numbers and timestamps for the selected masterplan, newest first. MetricCore may initialize its first snapshot on read. Retrieve a previous revision with get_masterplan.',
     {
       limit: z.int().min(1).max(100).default(30),
       offset: z.int().min(0).max(999999999).default(0),
@@ -414,7 +422,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'coach_dashboard',
-    'Read training goals, phase and the FTP target.',
+    'Read training goals, phase and the FTP target. MetricCore may initialize the masterplan first snapshot on read.',
     { date: date.default(today) },
     async (x) => {
       const dashboard = await metric.dashboard(x.date);

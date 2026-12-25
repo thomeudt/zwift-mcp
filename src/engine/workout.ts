@@ -64,12 +64,16 @@ export function scale(w: Workout, factor: number) {
   });
 }
 
-export function metrics(w: Workout) {
-  let total = 0,
-    duration_sec = 0;
+export function metrics(w: Workout, ftpFactor = 1) {
+  const duration_sec = w.steps.reduce((sum, s) => sum + seconds(s), 0);
+  if (duration_sec < 30 || w.steps.some((s) => s.type === 'free'))
+    return { duration_sec, IF: null, TSS: null };
+  const window: number[] = [];
+  let sum = 0;
+  let fourthPowers = 0;
+  let windows = 0;
   for (const s of w.steps) {
     const n = seconds(s);
-    duration_sec += n;
     for (let i = 0; i < n; i++) {
       let p: number;
       switch (s.type) {
@@ -79,16 +83,20 @@ export function metrics(w: Workout) {
         case 'steady':
           p = s.power;
           break;
-        // See docs/ASSUMPTIONS.md for untargeted riding and ramp sampling.
         case 'free':
-          p = 0;
-          break;
+          throw new Error('Untargeted workout cannot have estimated metrics');
         default:
           p = s.from + ((s.to - s.from) * i) / Math.max(1, n - 1);
       }
-      total += p ** 4;
+      if (window.length === 30) sum -= window.shift()!;
+      window.push(p / ftpFactor);
+      sum += p / ftpFactor;
+      if (window.length === 30) {
+        fourthPowers += (sum / 30) ** 4;
+        windows++;
+      }
     }
   }
-  const IF = (total / duration_sec) ** 0.25;
+  const IF = (fourthPowers / windows) ** 0.25;
   return { duration_sec, IF, TSS: (duration_sec / 3600) * IF ** 2 * 100 };
 }
