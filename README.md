@@ -2,7 +2,7 @@
 
 Connect Claude and ChatGPT to your training over Streamable HTTP. Build Zwift
 workouts, schedule them via Intervals.icu, and manage rides, strength training,
-and daily records in MetricCore. The 26 tools enabled by default are available at
+and daily records in MetricCore. The 27 tools enabled by default are available at
 `https://<your-domain>/mcp`.
 
 ## Setup
@@ -174,15 +174,15 @@ provider revokes authorization.
 - “Import my latest Zwift ride into today's training record and show the changes.”
 - “Compare my dashboard FTP target with my working FTP.”
 
-| Area             | Tools                                                                                    |
-| ---------------- | ---------------------------------------------------------------------------------------- |
-| Workouts         | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                    |
-| Rides            | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load` |
-| Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                     |
-| Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                            |
-| Daily planning   | `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `compare_daily_plan`            |
-| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                    |
-| MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`             |
+| Area             | Tools                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| Workouts         | `workout_build`, `workout_schedule`, `workout_list`, `workout_delete`                            |
+| Rides            | `activity_list`, `activity_get`, `activity_streams`, `activity_compare`, `training_load`         |
+| Athlete profile  | `athlete_profile`, `athlete_set_ftp`                                                             |
+| Masterplan       | `get_masterplan`, `save_masterplan`, `get_masterplan_history`                                    |
+| Daily planning   | `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `move_daily_plan`, `compare_daily_plan` |
+| Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                            |
+| MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`                     |
 
 `workout_build` accepts `name`, `steps`, and an optional `description`. A 10-minute
 step at 70% of FTP and 90 rpm looks like
@@ -216,13 +216,18 @@ plans against the separately stored `actuals` records. [OpenAPI specification](d
 ### Coaching workflow
 
 1. Use `get_daily_plan` before creating or modifying a plan. A successful
-   response with `plan: null` means the date has no saved plan. Resolve any
-   read error before replacing a plan.
+   response with `plan: null` and `revision: 0` means the date has no saved plan.
+   Resolve any read error before replacing a plan.
 2. Save the complete agreed plan with `save_daily_plan`. Use `planned` for a new
-   plan. For an edit, carry forward unchanged fields and set `status` to `updated`.
+   plan and explicitly provide `revision: 0`. For an edit, carry forward unchanged
+   fields, set `status` to `updated`, and provide the revision returned by the read.
+   Revisions are separate from the plan, never part of `DAY_PLAN v1`.
 3. Use `list_daily_plans` when planning or reviewing a week. At the end of the
    day, use `compare_daily_plan` to review differences and inform the next plan.
    Treat missing actuals as unknown.
+4. On a conflict, read the current plan again, show the differences to the user,
+   and reapply the agreed change with the new revision. Never retry or overwrite
+   automatically.
 
 When considering an extension, compare the advertised descriptions and input
 schemas from `tools/list` with the full OpenAPI specification. Check what is
@@ -236,14 +241,20 @@ with `npm ci`, and start the backend. It creates `daily_plans` automatically.
 Start the MCP container and load its tools in your connector.
 
 - `save_daily_plan` expects a complete `DAY_PLAN v1` object under `plan`.
-  It replaces the existing plan for that account and date. Read the current
-  plan before editing. Each `gym.targets` entry describes one set type; split
+  It requires `revision` from the last read (or explicitly `0` for an absent
+  plan), and replaces the plan only if that revision still matches. Each
+  `gym.targets` entry describes one set type; split
   top and backoff sets into separate entries. [Example payload](test/fixtures/day-plan.json)
 - `get_daily_plan` and `compare_daily_plan` default to today. An absent plan
   gives `plan: null`. If either side is missing, the comparison returns the
   available side and `comparison: null`.
 - `list_daily_plans` accepts ISO dates in `from` and `to` and returns up to
-  366 days, including both endpoints.
+  366 days, including both endpoints, with revisions in a separate date-keyed
+  `revisions` object.
+- `move_daily_plan` requires `date`, `destination`, the source `revision`, the
+  destination `targetRevision` (0 if absent), and `swap`. Read both dates first.
+  Set `swap: true` only at the user's explicit request. A move or swap does not
+  move any workout in Intervals.icu or Zwift.
 - `compare_daily_plan` subtracts targets from actuals for set counts, ride data,
   and macros. It shows planned and recorded supplement intake side by side.
   Positive heart rate drift differences indicate how far the drift exceeded

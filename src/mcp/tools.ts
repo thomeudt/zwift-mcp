@@ -20,6 +20,7 @@ function summary(name: string, result: Result) {
     'status',
     'plan_id',
     'version',
+    'revision',
     'has_plan',
     'has_actuals',
     'duration_sec',
@@ -67,6 +68,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
             mode === 'delete' ||
             name === 'save_masterplan' ||
             name === 'save_daily_plan' ||
+            name === 'move_daily_plan' ||
             name === 'log_write' ||
             name === 'athlete_set_ftp',
           idempotentHint: mode !== 'append',
@@ -237,22 +239,52 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_daily_plan',
-    'Create or fully replace one DAY_PLAN v1 in MetricCore. Each gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts. Read the current plan before updating.',
-    { plan: dailyPlan },
-    ({ plan }) => metric.savePlan(plan),
+    'Read get_daily_plan first, review and modify the complete DAY_PLAN v1, then save with its revision. For a new date explicitly send revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts.',
+    {
+      plan: dailyPlan,
+      revision: z
+        .int({
+          error:
+            'revision is required: use the revision returned by get_daily_plan, or 0 for an explicitly confirmed absent plan.',
+        })
+        .nonnegative()
+        .describe(
+          'Required revision returned by get_daily_plan; 0 explicitly means no plan exists.',
+        ),
+    },
+    ({ plan, revision }) => metric.savePlan(plan, revision),
     'write',
   );
   add(
     'get_daily_plan',
-    'Read a saved MetricCore plan for a date. Returns null when absent.',
+    'Read a saved MetricCore plan and its separate revision. If plan is null, revision 0 means no plan exists. Read before editing or saving; pass this revision to save_daily_plan.',
     { date: date.default(today) },
     ({ date }) => metric.getPlan(date),
   );
   add(
     'list_daily_plans',
-    'Read saved MetricCore plans in chronological order over an inclusive range of up to 366 days.',
+    'Read saved MetricCore plans in chronological order over an inclusive range of up to 366 days. Revisions are separate in the date-keyed revisions object; use them when saving.',
     range,
     ({ from, to }) => metric.listPlans(from, to),
+  );
+  add(
+    'move_daily_plan',
+    'Move a daily plan or explicitly swap it with a destination plan. First read both dates with get_daily_plan, then provide the source revision and targetRevision (0 means no destination plan). Set swap true only when the user explicitly requests a swap. On conflict reread both plans, show differences and reapply the requested change. This does not move workouts in Intervals.icu or Zwift.',
+    {
+      date: date.describe('Source date.'),
+      destination: date.describe('Destination date.'),
+      revision: z.int().positive().describe('Source revision from get_daily_plan.'),
+      targetRevision: z
+        .int()
+        .nonnegative()
+        .describe('Destination revision from get_daily_plan; 0 means no plan exists.'),
+      swap: z
+        .boolean()
+        .describe('True only if the user explicitly requested a swap; otherwise false.'),
+    },
+    ({ date, destination, revision, targetRevision, swap }) =>
+      metric.movePlan(date, destination, revision, targetRevision, swap),
+    'write',
   );
   add(
     'compare_daily_plan',

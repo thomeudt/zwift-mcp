@@ -5,6 +5,10 @@ const str = z.string().optional(),
   num = z.number().optional(),
   bool = z.boolean().optional();
 const object = z.record(z.string(), z.unknown());
+const dailyRevision = z.int().nonnegative();
+const existingRevision = dailyRevision.positive();
+const dailyConflict =
+  'Daily plan conflict. Read the plan again, show the differences, and reapply the change before saving. No changes were made.';
 export const gymSet = z.strictObject({
   exercise: z.string().min(1),
   planned_reps: str,
@@ -127,7 +131,12 @@ export class MetricCore {
     private base: string,
     private token: () => Promise<string>,
   ) {}
-  private async call(path: string, method = 'GET', body?: Fields) {
+  private async call(
+    path: string,
+    method = 'GET',
+    body?: Fields,
+    headers: Record<string, string> = {},
+  ) {
     const res = await fetch(this.base + '/api/' + path, {
       method,
       signal: AbortSignal.timeout(10000),
@@ -135,6 +144,7 @@ export class MetricCore {
       headers: {
         authorization: 'Bearer ' + (await this.token()),
         'content-type': 'application/json',
+        ...headers,
       },
       body: JSON.stringify(body),
     });
@@ -159,6 +169,9 @@ export class MetricCore {
           'Invalid masterplan revision or structured section. Check the version and preserve the JSON section format.',
         );
     }
+    if (res.status === 409 && path.startsWith('daily-plans/')) throw new PublicError(dailyConflict);
+    if (res.status === 404 && path.startsWith('daily-plans/') && method === 'POST')
+      throw new PublicError('The source daily plan no longer exists. Read it again before moving.');
     if (res.status === 404 && path.startsWith('daily-plans'))
       throw new PublicError('Daily plans require the updated MetricCore backend.');
     if (res.status === 400 && method === 'PUT' && path.startsWith('daily-plans/')) {
@@ -277,21 +290,66 @@ export class MetricCore {
         new URLSearchParams({ limit: String(limit), offset: String(offset) }),
     );
   }
-  async savePlan(plan: DailyPlan) {
-    const saved = dailyPlan.parse((await this.call('daily-plans/' + plan.date, 'PUT', plan)).plan);
+  async savePlan(plan: DailyPlan, revision: number) {
+    const expected = dailyRevision.parse(revision);
+    const result = await this.call('daily-plans/' + plan.date, 'PUT', plan, {
+      'If-Match': String(expected),
+    });
+    const saved = dailyPlan.parse(result.plan);
+    const savedRevision = existingRevision.parse(result.revision);
     if (saved.date !== plan.date) throw new PublicError('Unexpected saved plan date.');
-    return { date: saved.date, status: saved.status, plan: saved };
+    return { date: saved.date, status: saved.status, plan: saved, revision: savedRevision };
   }
   async getPlan(date: string) {
-    const plan = dailyPlan.nullable().parse((await this.call('daily-plans/' + date)).plan);
+    const result = await this.call('daily-plans/' + date);
+    const plan = dailyPlan.nullable().parse(result.plan);
+    const revision = dailyRevision.parse(result.revision);
     if (plan && plan.date !== date) throw new PublicError('Unexpected plan date.');
-    return { date, plan, has_plan: !!plan };
+    if (!!plan !== revision > 0) throw new PublicError('Inconsistent daily plan revision.');
+    return { date, plan, revision, has_plan: !!plan };
   }
   async listPlans(from: string, to: string) {
     if (Date.parse(to) - Date.parse(from) >= 366 * 86400000)
       throw new PublicError('Select at most 366 days.');
     const result = await this.call('daily-plans?' + new URLSearchParams({ from, to }));
-    return { items: z.array(dailyPlan).parse(result.items) };
+    const items = z.array(dailyPlan).parse(result.items);
+    const revisions = z.record(z.iso.date(), existingRevision).parse(result.revisions);
+    if (items.some((plan) => !Object.hasOwn(revisions, plan.date)))
+      throw new PublicError('Missing daily plan revision.');
+    return { items, revisions };
+  }
+  async movePlan(
+    date: string,
+    destination: string,
+    revision: number,
+    targetRevision: number,
+    swap: boolean,
+  ) {
+    if (date === destination) throw new PublicError('Source and destination dates must differ.');
+    const result = await this.call(
+      'daily-plans/' + date + '/move',
+      'POST',
+      { destination, targetRevision: dailyRevision.parse(targetRevision), swap },
+      { 'If-Match': String(existingRevision.parse(revision)) },
+    );
+    const plan = dailyPlan.parse(result.plan);
+    const savedRevision = existingRevision.parse(result.revision);
+    const swappedPlan = dailyPlan.nullable().parse(result.swappedPlan);
+    const swappedRevision = existingRevision.nullable().parse(result.swappedRevision);
+    if (
+      plan.date !== destination ||
+      !!swappedPlan !== swap ||
+      (swappedPlan && swappedPlan.date !== date) ||
+      !!swappedPlan !== (swappedRevision !== null)
+    )
+      throw new PublicError('Unexpected moved plan response.');
+    return {
+      plan,
+      revision: savedRevision,
+      swappedPlan,
+      swappedRevision,
+      warning: 'Moving or swapping a daily plan does not move workouts in Intervals.icu or Zwift.',
+    };
   }
   async comparePlan(date: string) {
     const [{ plan }, row] = await Promise.all([this.getPlan(date), this.day(date)]);

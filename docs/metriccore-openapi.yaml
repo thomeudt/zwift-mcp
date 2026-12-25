@@ -11,6 +11,7 @@ security:
   - oidcUserAccessToken: []
   - browserSession: []
 paths:
+
   /.well-known/oauth-protected-resource:
     get:
       operationId: getProtectedResourceMetadata
@@ -23,8 +24,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required:
-                  [resource, authorization_servers, scopes_supported, bearer_methods_supported]
+                required: [resource, authorization_servers, scopes_supported, bearer_methods_supported]
                 properties:
                   resource: { type: string, format: uri }
                   authorization_servers:
@@ -482,11 +482,7 @@ paths:
         - name: types
           in: query
           required: true
-          schema:
-            {
-              type: string,
-              pattern: '^[A-Za-z][A-Za-z0-9_-]{0,39}(,[A-Za-z][A-Za-z0-9_-]{0,39}){0,19}$',
-            }
+          schema: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_-]{0,39}(,[A-Za-z][A-Za-z0-9_-]{0,39}){0,19}$' }
         - name: stride
           in: query
           required: false
@@ -797,11 +793,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, revisions]
                 properties:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/DayPlan' }
+                  revisions:
+                    description: Revisions keyed by date, separate from the plan objects
+                    type: object
+                    additionalProperties: { type: integer, minimum: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/ServerError' }
@@ -822,12 +822,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [plan]
+                required: [plan, revision]
                 properties:
                   plan:
                     anyOf:
                       - $ref: '#/components/schemas/DayPlan'
                       - type: 'null'
+                  revision:
+                    description: Current revision, or 0 when no plan exists
+                    type: integer
+                    minimum: 0
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/ServerError' }
@@ -835,6 +839,8 @@ paths:
       operationId: saveDailyPlan
       summary: Create or replace the authenticated user's complete plan for the matching date
       description: Each gym.targets entry describes one homogeneous set type. Split top and backoff sets or distinct set schemes into separate entries. Rest-pause clusters remain one set type. Existing saved plans remain readable.
+      parameters:
+        - $ref: '#/components/parameters/DailyPlanIfMatch'
       requestBody:
         required: true
         content:
@@ -847,15 +853,20 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [plan]
+                required: [plan, revision]
                 properties:
                   plan: { $ref: '#/components/schemas/DayPlan' }
+                  revision: { type: integer, minimum: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: The expected revision does not match the current plan
         '500': { $ref: '#/components/responses/ServerError' }
     delete:
       operationId: deleteDailyPlan
       summary: Delete the authenticated user's plan for a date
+      parameters:
+        - $ref: '#/components/parameters/DailyPlanIfMatch'
       responses:
         '200':
           description: Plan deleted
@@ -869,6 +880,58 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The expected revision does not match the current plan
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  '/api/daily-plans/{date}/move':
+    post:
+      operationId: moveDailyPlan
+      summary: Move a plan or atomically swap it with a destination plan
+      description: Requires both the source revision in If-Match and the destination revision in the body. A destination revision of 0 means no plan exists.
+      parameters:
+        - name: date
+          in: path
+          required: true
+          schema: { type: string, format: date }
+        - name: If-Match
+          in: header
+          required: true
+          description: Source plan revision as an unquoted decimal number
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [destination, targetRevision, swap]
+              properties:
+                destination: { type: string, format: date }
+                targetRevision: { type: integer, minimum: 0 }
+                swap: { type: boolean }
+      responses:
+        '200':
+          description: Moved plan and optional swapped plan, each with a new revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plan, revision, swappedPlan, swappedRevision]
+                properties:
+                  plan: { $ref: '#/components/schemas/DayPlan' }
+                  revision: { type: integer, minimum: 1 }
+                  swappedPlan:
+                    anyOf:
+                      - $ref: '#/components/schemas/DayPlan'
+                      - type: 'null'
+                  swappedRevision:
+                    type: [integer, 'null']
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: A revision changed or the destination state does not permit the requested move
         '500': { $ref: '#/components/responses/ServerError' }
 
   /api/actuals:
@@ -1785,6 +1848,12 @@ components:
       name: metriccore_session
       description: Opaque HttpOnly MetricCore browser session cookie.
   parameters:
+    DailyPlanIfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Unquoted decimal expected revision; 0 means no plan exists. Omit for legacy unconditional writes.
+      schema: { type: integer, minimum: 0 }
     CsrfToken:
       name: X-CSRF-Token
       in: header

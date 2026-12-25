@@ -210,11 +210,17 @@ it.each(['DCR', 'CIMD'])(
           },
         },
       });
-      expect(tools).toHaveLength(26);
+      expect(tools).toHaveLength(27);
       expect(tools.find((t) => t.name === 'save_daily_plan')?.description).toContain(
         'split top and backoff',
       );
       expect(tools.find((t) => t.name === 'coach_dashboard')).toBeDefined();
+      expect(tools.find((t) => t.name === 'save_daily_plan')?.inputSchema.required).toContain(
+        'revision',
+      );
+      expect(tools.find((t) => t.name === 'move_daily_plan')?.description).toContain(
+        'does not move workouts in Intervals.icu or Zwift',
+      );
 
       const metricCore = nock(config.METRICCORE_BASE_URL, {
         reqheaders: { authorization: 'Bearer ' + upstreamAccess },
@@ -241,10 +247,132 @@ it.each(['DCR', 'CIMD'])(
       })
         .put('/api/daily-plans/' + plan.date)
         .reply(400, { error: rule });
-      const planResult = await client.callTool({ name: 'save_daily_plan', arguments: { plan } });
+      const missingRevision = await client.callTool({
+        name: 'save_daily_plan',
+        arguments: { plan },
+      });
+      expect(missingRevision.isError).toBe(true);
+      expect(JSON.stringify(missingRevision)).toContain('revision');
+      expect(JSON.stringify(missingRevision)).toContain('required');
+      expect(JSON.stringify(missingRevision)).toContain('0');
+      const planResult = await client.callTool({
+        name: 'save_daily_plan',
+        arguments: { plan, revision: 1 },
+      });
       expect(planResult.isError).toBe(true);
       expect(planResult.structuredContent).toEqual({ error: rule });
       rejectedPlan.done();
+
+      const destination = '2026-12-21';
+      const newDate = '2026-12-22';
+      const moved = { ...plan, date: destination, status: 'updated' };
+      const dailyCalls = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+      })
+        .get('/api/daily-plans/' + plan.date)
+        .reply(200, { plan, revision: 5 })
+        .get('/api/daily-plans/' + destination)
+        .reply(200, { plan: null, revision: 0 })
+        .get('/api/daily-plans?from=' + plan.date + '&to=' + destination)
+        .reply(200, { items: [plan], revisions: { [plan.date]: 5 } })
+        .put('/api/daily-plans/' + plan.date, plan)
+        .matchHeader('if-match', '5')
+        .reply(200, { plan, revision: 6 })
+        .put('/api/daily-plans/' + plan.date, plan)
+        .matchHeader('if-match', '5')
+        .reply(409, { error: 'conflict' })
+        .put('/api/daily-plans/' + newDate, { ...plan, date: newDate })
+        .matchHeader('if-match', '0')
+        .reply(200, { plan: { ...plan, date: newDate }, revision: 8 })
+        .post('/api/daily-plans/' + plan.date + '/move', {
+          destination,
+          targetRevision: 0,
+          swap: false,
+        })
+        .matchHeader('if-match', '6')
+        .reply(200, { plan: moved, revision: 7, swappedPlan: null, swappedRevision: null })
+        .post('/api/daily-plans/' + plan.date + '/move', {
+          destination,
+          targetRevision: 0,
+          swap: false,
+        })
+        .matchHeader('if-match', '6')
+        .reply(409, { error: 'destination occupied' })
+        .post('/api/daily-plans/' + plan.date + '/move', {
+          destination,
+          targetRevision: 9,
+          swap: true,
+        })
+        .matchHeader('if-match', '6')
+        .reply(200, {
+          plan: moved,
+          revision: 10,
+          swappedPlan: { ...plan, status: 'updated' },
+          swappedRevision: 11,
+        });
+      expect(
+        (await client.callTool({ name: 'get_daily_plan', arguments: { date: plan.date } }))
+          .structuredContent,
+      ).toMatchObject({ plan, revision: 5 });
+      expect(
+        (await client.callTool({ name: 'get_daily_plan', arguments: { date: destination } }))
+          .structuredContent,
+      ).toMatchObject({ plan: null, revision: 0 });
+      expect(
+        (
+          await client.callTool({
+            name: 'list_daily_plans',
+            arguments: { from: plan.date, to: destination },
+          })
+        ).structuredContent,
+      ).toMatchObject({ items: [plan], revisions: { [plan.date]: 5 } });
+      expect(
+        (await client.callTool({ name: 'save_daily_plan', arguments: { plan, revision: 5 } }))
+          .structuredContent,
+      ).toMatchObject({ plan, revision: 6 });
+      const stale = await client.callTool({
+        name: 'save_daily_plan',
+        arguments: { plan, revision: 5 },
+      });
+      expect(stale.isError).toBe(true);
+      expect(JSON.stringify(stale)).toContain('show the differences');
+      const newPlan = { ...plan, date: newDate };
+      expect(
+        (
+          await client.callTool({
+            name: 'save_daily_plan',
+            arguments: { plan: newPlan, revision: 0 },
+          })
+        ).structuredContent,
+      ).toMatchObject({ plan: newPlan, revision: 8 });
+      const args = { date: plan.date, destination, revision: 6, targetRevision: 0, swap: false };
+      const movedResult = await client.callTool({ name: 'move_daily_plan', arguments: args });
+      expect(movedResult.structuredContent).toMatchObject({
+        plan: moved,
+        revision: 7,
+        swappedPlan: null,
+        warning: expect.stringContaining('Intervals.icu or Zwift'),
+      });
+      expect(JSON.stringify(movedResult.content)).toContain('Intervals.icu or Zwift');
+      const moveConflict = await client.callTool({ name: 'move_daily_plan', arguments: args });
+      expect(moveConflict.isError).toBe(true);
+      expect(JSON.stringify(moveConflict)).toContain('show the differences');
+      const missingSwap = await client.callTool({
+        name: 'move_daily_plan',
+        arguments: { date: plan.date, destination, revision: 6, targetRevision: 0 },
+      });
+      expect(missingSwap.isError).toBe(true);
+      const swap = await client.callTool({
+        name: 'move_daily_plan',
+        arguments: { ...args, targetRevision: 9, swap: true },
+      });
+      expect(swap.structuredContent).toMatchObject({
+        plan: moved,
+        revision: 10,
+        swappedPlan: { ...plan, status: 'updated' },
+        swappedRevision: 11,
+      });
+      dailyCalls.done();
 
       expect(handshake.mock.calls).toEqual(
         expect.arrayContaining([
@@ -260,7 +388,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 26 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 27 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],

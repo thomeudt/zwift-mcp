@@ -85,7 +85,11 @@
 
 - MetricCore speichert pro Nutzer und Datum den zuletzt geschriebenen vollständigen Plan.
   Die API nutzt `PUT /api/daily-plans/{date}` und `GET` für Datum oder Zeitraum.
-  Es gibt keine Versionshistorie. Tagespläne werden von externen Agenten erstellt.
+  Es gibt keine Versionshistorie. Die Revision steht außerhalb des Plans.
+  MCP-Schreibvorgänge benötigen die gelesene Revision; 0 bedeutet ausdrücklich,
+  dass kein Plan existiert. Bei 409 wird nicht automatisch überschrieben.
+  Verschieben und Tauschen nutzen beide Revisionen und ändern keine Workouts
+  bei Intervals.icu oder Zwift. Tagespläne können auch in MetricCore erstellt werden.
   Jeder `gym.targets`-Eintrag beschreibt einen Satztyp; Top- und Backoff-Sätze
   werden getrennt gespeichert.
 - Beim Vergleich zählen Übungen mit gleichem Namen nach Entfernen äußerer
