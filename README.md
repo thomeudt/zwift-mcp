@@ -210,13 +210,21 @@ step at 70% of FTP and 90 rpm looks like
 Pass the returned `workout_id` to `workout_schedule` or provide an inline
 `workout`. To export manually, use `target=local` and save the returned XML
 resource as a `.zwo` file in `Documents/Zwift/Workouts/<ID>`. Set `rescale=false`
-to skip the profile lookup.
+to skip the profile lookup. With the updated MetricCore backend, scheduling the
+same workout for the same date upserts the Intervals event and may overwrite
+manual edits. Check the calendar for pre-existing duplicates or an uncertain
+upload result before retrying; atomicity for concurrent provider requests has
+not been established. For a separately approved rollout, update MetricCore
+first: an older backend rejects the new upsert request before provider upload,
+and an older MCP still uses create-only behavior with the updated backend.
 
 Use `athlete_set_ftp` with `kind=work` to update the per-user working FTP stored
 in MetricCore.
 After an FTP test, `kind=reference` updates the reference in Intervals.icu.
-Set the same reference value in Zwift. With `reschedule_future=true`, review the
-`updated`, `skipped`, and `failed` lists.
+Set the same reference value in Zwift. Automatic future-workout rescheduling is
+temporarily disabled: `reschedule_future=true` fails before changing FTP.
+If an Intervals reference FTP update or its MetricCore record cannot be
+confirmed, check both services before retrying.
 
 `log_write` merges nested object fields. An explicitly supplied array replaces
 the existing array. Use `gym_append_sets` to add sets. Set

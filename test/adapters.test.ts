@@ -272,6 +272,7 @@ it('delegates workout scheduling to the user-linked MetricCore Intervals proxy',
       name: 'Ride',
       zwo_xml: '<xml/>',
     })
+    .query({ upsert: 'true' })
     .reply(200, { id: 9 });
   expect(await intervals.schedule('stable', date, 'Ride', '<xml/>')).toEqual({ id: 9 });
   scope.done();
