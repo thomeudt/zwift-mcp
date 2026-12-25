@@ -6,6 +6,14 @@ import { changes, gymSet } from '../adapters/metriccore.js';
 import { adapter as strava } from '../adapters/strava.js';
 import { adapter as zwift } from '../adapters/zwiftUnofficial.js';
 import { dailyPlan } from '../engine/dailyPlan.js';
+import {
+  actualsV2,
+  actualSessionV2,
+  affectedLinkV2,
+  planV2,
+  sessionIdV2,
+  workoutLinkV2,
+} from '../engine/sessionV2.js';
 import { proposePlan, proposalText } from '../engine/planProposal.js';
 import { startPlanningInterview } from '../engine/planningInterview.js';
 import { coachingContextOutput, getCoachingContext } from '../engine/coachingContext.js';
@@ -82,6 +90,10 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
             name === 'save_masterplan' ||
             name === 'save_daily_plan' ||
             name === 'move_daily_plan' ||
+            name === 'save_plan_v2' ||
+            name === 'save_actuals_v2' ||
+            name === 'set_workout_link_v2' ||
+            name === 'move_plan_v2' ||
             name === 'log_write' ||
             name === 'gym_append_sets' ||
             name === 'workout_schedule' ||
@@ -109,7 +121,9 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
                 text:
                   name === 'propose_daily_plan'
                     ? proposalText(result as Awaited<ReturnType<typeof proposePlan>>)
-                    : name === 'start_planning_interview' || name === 'get_coaching_context'
+                    : name === 'start_planning_interview' ||
+                        name === 'get_coaching_context' ||
+                        name.endsWith('_v2')
                       ? JSON.stringify(result)
                       : summary(name, result),
               },
@@ -307,6 +321,93 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
       offset: z.int().min(0).max(999999999).default(0),
     },
     ({ limit, offset }) => metric.masterplanHistory(limit, offset),
+  );
+  add(
+    'session_capabilities_v2',
+    'Check whether MetricCore supports explicitly versioned sessions before using v2 tools. This does not convert legacy data.',
+    {},
+    () => metric.sessionCapabilities(),
+  );
+  add(
+    'get_session_timeline_v2',
+    'Read a paginated, user-scoped timeline containing explicitly labelled legacy and v2 days. Preserve each format; do not infer missing values or convert legacy days. Pages are not a snapshot across requests.',
+    {
+      kind: z.enum(['plan', 'actual']),
+      from: date.optional(),
+      to: date.optional(),
+      limit: z.int().min(1).max(100).default(30),
+      offset: z.int().min(0).max(999999999).default(0),
+    },
+    ({ kind, from, to, limit, offset }) => metric.sessionTimeline(kind, from, to, limit, offset),
+  );
+  add(
+    'get_plan_v2',
+    'Read a DAY_PLAN v2 and its revision. Legacy days return a conflict and must not be converted automatically.',
+    { date: date.default(today) },
+    ({ date }) => metric.sessionDay('plans', date),
+  );
+  add(
+    'save_plan_v2',
+    'Replace a DAY_PLAN v2 only after showing the complete proposal and receiving explicit user approval. Read the day first and use its revision. On conflict reread; never automatically overwrite. This does not schedule or modify workouts.',
+    { plan: planV2, revision: z.int().nonnegative() },
+    ({ plan, revision }) => metric.saveSessionDay('plans', plan, revision),
+    'write',
+  );
+  add(
+    'get_actuals_v2',
+    'Read DAILY_ACTUALS v2 and its revision. Planned and actual sessions remain separate. Legacy days require explicit conversion.',
+    { date: date.default(today) },
+    ({ date }) => metric.sessionDay('actuals', date),
+  );
+  add(
+    'save_actuals_v2',
+    'Replace DAILY_ACTUALS v2 only after explicit user approval. Read first and provide its revision; preserve all existing information and use explicit planned-session links only. Never infer unknown measurements.',
+    { actuals: actualsV2, revision: z.int().nonnegative() },
+    ({ actuals, revision }) => metric.saveSessionDay('actuals', actuals, revision),
+    'write',
+  );
+  add(
+    'import_activity_v2',
+    'Import the explicitly identified provider activity after user approval. Provide the connected account and external activity ID. Identical retries return the existing result; conflicting retries fail. Never infer a planned-session link.',
+    { date, session: actualSessionV2 },
+    ({ date, session }) => metric.importSession(date, session),
+    'write',
+  );
+  add(
+    'set_workout_link_v2',
+    'After explicit user approval, attach or detach an owned workout and optional scheduled Intervals event from one planned session. Read the plan and revision first. This changes only the link, never an external event.',
+    { date, session_id: sessionIdV2, link: workoutLinkV2.nullable(), revision: z.int().positive() },
+    ({ date, session_id, link, revision }) =>
+      metric.setSessionWorkoutLink(date, session_id, link, revision),
+    'write',
+  );
+  add(
+    'preview_plan_move_v2',
+    'Read both plan revisions first. Preview all affected workout events and actual sessions before asking the user to approve a move or swap. External events will not be changed.',
+    {
+      date,
+      destination: date,
+      revision: z.int().positive(),
+      targetRevision: z.int().nonnegative(),
+      swap: z.boolean(),
+    },
+    ({ date, destination, revision, targetRevision, swap }) =>
+      metric.previewSessionMove(date, destination, revision, targetRevision, swap),
+  );
+  add(
+    'move_plan_v2',
+    'Only after the user reviews and explicitly approves preview_plan_move_v2, move or swap the plan using exactly the previewed affectedLinks and both revisions. If a link changed, preview again. This never updates external events or actual sessions.',
+    {
+      date,
+      destination: date,
+      revision: z.int().positive(),
+      targetRevision: z.int().nonnegative(),
+      swap: z.boolean(),
+      affectedLinks: z.array(affectedLinkV2),
+    },
+    ({ date, destination, revision, targetRevision, swap, affectedLinks }) =>
+      metric.moveSessionPlan(date, destination, revision, targetRevision, swap, affectedLinks),
+    'write',
   );
   add(
     'propose_daily_plan',

@@ -242,7 +242,23 @@ it.each(['DCR', 'CIMD'])(
           },
         },
       });
-      expect(tools).toHaveLength(30);
+      expect(tools).toHaveLength(40);
+      for (const name of [
+        'get_plan_v2',
+        'get_actuals_v2',
+        'session_capabilities_v2',
+        'get_session_timeline_v2',
+        'preview_plan_move_v2',
+      ])
+        expect(tools.find((t) => t.name === name)?.annotations?.readOnlyHint).toBe(true);
+      for (const name of [
+        'save_plan_v2',
+        'save_actuals_v2',
+        'import_activity_v2',
+        'set_workout_link_v2',
+        'move_plan_v2',
+      ])
+        expect(tools.find((t) => t.name === name)?.annotations?.readOnlyHint).toBe(false);
       for (const name of [
         'start_planning_interview',
         'get_masterplan',
@@ -306,6 +322,35 @@ it.each(['DCR', 'CIMD'])(
       expect(tools.find((t) => t.name === 'move_daily_plan')?.description).toContain(
         'does not move workouts in Intervals.icu or Zwift',
       );
+
+      const v2Plan = {
+        version: 'DAY_PLAN v2',
+        date: '2026-03-15',
+        status: 'planned',
+        sessions: [
+          { session_id: 'p1', sport: 'strength', exercises: [] },
+          { session_id: 'p2', sport: 'strength', exercises: [] },
+        ],
+      };
+      const v2Calls = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+      })
+        .get('/api/v2/sessions/plans/2026-03-15')
+        .reply(200, { day: v2Plan, revision: 1 })
+        .put('/api/v2/sessions/plans/2026-03-15', v2Plan)
+        .matchHeader('if-match', '1')
+        .reply(200, { day: v2Plan, revision: 2 });
+      const v2Read = await client.callTool({
+        name: 'get_plan_v2',
+        arguments: { date: v2Plan.date },
+      });
+      expect(v2Read.structuredContent).toMatchObject({ day: v2Plan, revision: 1 });
+      const v2Save = await client.callTool({
+        name: 'save_plan_v2',
+        arguments: { plan: v2Plan, revision: 1 },
+      });
+      expect(v2Save.structuredContent).toMatchObject({ day: v2Plan, revision: 2 });
+      v2Calls.done();
 
       const metricCore = nock(config.METRICCORE_BASE_URL, {
         reqheaders: { authorization: 'Bearer ' + upstreamAccess },
@@ -593,7 +638,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 30 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 40 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],

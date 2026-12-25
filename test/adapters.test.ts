@@ -4,6 +4,7 @@ import nock from 'nock';
 import { Intervals, importedRide } from '../src/adapters/intervals.js';
 import { MetricCore } from '../src/adapters/metriccore.js';
 import { dailyPlan } from '../src/engine/dailyPlan.js';
+import { actualsV2, planV2 } from '../src/engine/sessionV2.js';
 import { config } from './config.js';
 
 const date = '2026-03-10';
@@ -14,6 +15,93 @@ const authorization = { authorization: 'Bearer upstream-access' };
 const api = () => nock(config.METRICCORE_BASE_URL, { reqheaders: authorization });
 const connected = (scope: nock.Scope) =>
   scope.get('/api/integrations/intervals/config').reply(200, { connected: true });
+
+it('uses separate v2 sessions with revisions, explicit links and retry-safe imports', async () => {
+  const plan = planV2.parse({
+    version: 'DAY_PLAN v2',
+    date,
+    status: 'planned',
+    sessions: [
+      { session_id: 'p', sport: 'strength', exercises: [] },
+      { session_id: 'q', sport: 'strength', exercises: [] },
+    ],
+  });
+  const session = {
+    session_id: 'a',
+    sport: 'strength',
+    planned_session_id: 'p',
+    sets: [],
+    provider_activity: { provider: 'intervals', account_id: 'account', external_id: 'event' },
+  };
+  const actual = actualsV2.parse({
+    version: 'DAILY_ACTUALS v2',
+    date,
+    sessions: [session],
+  });
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, { versions: ['DAY_PLAN v2', 'DAILY_ACTUALS v2'], import_idempotency: true })
+    .get(`/api/v2/sessions/plans/${date}`)
+    .reply(200, { day: plan, revision: 3 })
+    .put(
+      `/api/v2/sessions/plans/${date}`,
+      (body: unknown) => JSON.stringify(body) === JSON.stringify(plan),
+    )
+    .matchHeader('if-match', '3')
+    .reply(200, { day: plan, revision: 4 })
+    .post('/api/v2/sessions/actuals/import', { date, session })
+    .reply(200, { day: actual, revision: 5, imported: true })
+    .post('/api/v2/sessions/actuals/import', { date, session })
+    .reply(200, { day: actual, revision: 5, imported: false })
+    .get(`/api/v2/sessions/actuals/${date}`)
+    .reply(409, { error: 'legacy' });
+  expect((await metric.sessionCapabilities()).import_idempotency).toBe(true);
+  expect(await metric.sessionDay('plans', date)).toEqual({ day: plan, revision: 3 });
+  expect(await metric.saveSessionDay('plans', plan, 3)).toEqual({ day: plan, revision: 4 });
+  expect((await metric.importSession(date, session)).imported).toBe(true);
+  expect((await metric.importSession(date, session)).imported).toBe(false);
+  await expect(metric.sessionDay('actuals', date)).rejects.toThrow('legacy data exists');
+  scope.done();
+});
+
+it('distinguishes a v2 upgrade requirement from an ordinary v1 conflict', async () => {
+  const scope = api()
+    .get(`/api/daily-plans/${date}`)
+    .reply(409, { error: 'upgrade', code: 'SESSION_V2_UPGRADE_REQUIRED' })
+    .patch(`/api/actuals/by-date/${date}`)
+    .reply(409, { error: 'upgrade', code: 'SESSION_V2_UPGRADE_REQUIRED' });
+  await expect(metric.getPlan(date)).rejects.toThrow('Use the versioned session tools');
+  await expect(metric.write(date, { sleep_h: 8 })).rejects.toThrow(
+    'Use the versioned session tools',
+  );
+  scope.done();
+});
+
+it('preserves mixed versioned and legacy timeline records and their revisions', async () => {
+  const actual = {
+    version: 'DAILY_ACTUALS v2',
+    date,
+    sessions: [
+      { session_id: 'a', sport: 'strength', sets: [] },
+      { session_id: 'b', sport: 'strength', sets: [] },
+    ],
+  };
+  const legacy = { date: '2026-03-09', gym: { done: true } };
+  const body = {
+    kind: 'actual',
+    items: [
+      { date, source: 'v2', legacy_id: null, revision: 3, data: actual },
+      { date: legacy.date, source: 'legacy', legacy_id: 1, revision: 'hash', data: legacy },
+    ],
+    pagination: { limit: 30, offset: 0, total: 2, hasMore: false, nextOffset: null },
+  };
+  const scope = api()
+    .get('/api/v2/sessions/timeline')
+    .query({ kind: 'actual', from: '2026-03-01', to: date, limit: '30', offset: '0' })
+    .reply(200, body);
+  expect(await metric.sessionTimeline('actual', '2026-03-01', date, 30, 0)).toEqual(body);
+  scope.done();
+});
 
 it('uses training routes for dashboard and masterplan, preserving conflict errors', async () => {
   const revision = { plan_id: 'p1', expected_version: 1, markdown: 'Updated strategy' };
