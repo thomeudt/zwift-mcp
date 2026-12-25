@@ -21,6 +21,8 @@ const str = z.string().optional(),
   bool = z.boolean().optional();
 const object = z.record(z.string(), z.unknown());
 const dailyRevision = z.int().nonnegative();
+type SessionWriteOperation =
+  'plan' | 'actual' | 'import' | 'workout_link' | 'move' | 'workout_sync' | 'workout_recovery';
 function parseDailyPlan(value: unknown): DailyPlan {
   const parsed = dailyPlan.parse(value);
   if (!isDeepStrictEqual(parsed, value)) {
@@ -54,12 +56,17 @@ const coachingContext = z.object({
       updated_at: z.string().nullable(),
     }),
     manual_observations: z.array(object).nullable(),
+    v2_sessions: z.array(object).nullable().optional(),
+    v2_sessions_truncated: z.boolean().nullable().optional(),
   }),
   planning: z.looseObject({
     today: object.nullable(),
     upcoming: z.array(object),
     recent_comparison: z.array(object),
     missing_dates: z.array(z.iso.date()),
+    actual_sessions_v2: z.array(object).nullable().optional(),
+    actual_sessions_v2_truncated: z.boolean().nullable().optional(),
+    mixed_training_summary: object.nullable().optional(),
   }),
   data_quality: z.looseObject({
     duplicate_dates: z.array(object).nullable(),
@@ -177,6 +184,7 @@ export class MetricCore {
   constructor(
     private base: string,
     private token: () => Promise<string>,
+    private allowExperimentalSessionWrites = false,
   ) {}
   private async call(
     path: string,
@@ -240,6 +248,12 @@ export class MetricCore {
       if (res.status === 404)
         throw new PublicError('Atomic training updates require the updated MetricCore backend.');
     }
+    if (path.includes('/workout-sync') && res.status === 409)
+      throw new PublicError(
+        'Workout operation conflict. Inspect the plan and operation status before any retry.',
+      );
+    if (path.includes('/workout-sync') && res.status === 404)
+      throw new PublicError('Workout session or connected Intervals account was not found.');
     if (path.startsWith('v2/sessions/') && res.status === 409)
       throw new PublicError(
         'Session conflict or legacy data exists. Read the day again; do not overwrite or convert it automatically.',
@@ -409,8 +423,46 @@ export class MetricCore {
       .object({
         versions: z.array(z.string()),
         import_idempotency: z.boolean(),
+        write_access: z.enum(['experimental', 'approved']).optional(),
+        write_operations: z.record(z.string(), z.enum(['experimental', 'approved'])).optional(),
       })
       .parse(await this.call('v2/sessions/capabilities'));
+  }
+  async exerciseRegistry() {
+    const identity = z.string().min(1);
+    const name = z.object({ de: z.string(), en: z.string() });
+    const variant = z.looseObject({ id: identity, name });
+    const exercise = z.looseObject({
+      id: identity,
+      name,
+      variants: z.array(variant).optional(),
+    });
+    const personal = z.looseObject({
+      id: identity,
+      name: z.string(),
+      exercise_id: identity.nullable(),
+      variant_id: identity.nullable(),
+      revision: existingRevision,
+    });
+    return z
+      .object({
+        catalog: z.looseObject({ version: z.number(), exercises: z.array(exercise) }),
+        personal: z.array(personal),
+      })
+      .parse(await this.call('exercises'));
+  }
+  private async requireSessionWriteAccess(operation: SessionWriteOperation) {
+    const capabilities = await this.sessionCapabilities();
+    const access = capabilities.write_operations?.[operation];
+    const version =
+      operation === 'actual' || operation === 'import' ? 'DAILY_ACTUALS v2' : 'DAY_PLAN v2';
+    if (
+      !capabilities.versions.includes(version) ||
+      (access !== 'approved' && !(access === 'experimental' && this.allowExperimentalSessionWrites))
+    )
+      throw new PublicError(
+        'Session v2 writes are not approved. Experimental writes require explicit server configuration; missing capabilities cannot be treated as approval.',
+      );
   }
   async sessionTimeline(
     kind: 'plan' | 'actual',
@@ -483,7 +535,173 @@ export class MetricCore {
       throw new PublicError('Unexpected versioned session response.');
     return { day, revision };
   }
+  private sessionWorkoutPath(date: string, sessionId: string) {
+    return `v2/sessions/plans/${z.iso.date().parse(date)}/sessions/${encodeURIComponent(z.string().min(1).parse(sessionId))}/workout-sync`;
+  }
+  async sessionWorkoutStatus(date: string, sessionId: string) {
+    const operation = z
+      .strictObject({
+        operation_id: z.string().min(1),
+        date: z.iso.date(),
+        revision: existingRevision,
+        workout_id: z.string().min(1),
+        uid: z.string().min(1),
+        athlete_id: z.string().min(1),
+        start_date_local: z.string().min(1),
+        workout_type: z.string().min(1),
+        state: z.enum(['prepared', 'inflight', 'uncertain', 'failed', 'completed', 'released']),
+        event_id: z.int().positive().nullable(),
+        operation_kind: z.enum(['upload', 'delete']),
+      })
+      .nullable()
+      .parse((await this.call(this.sessionWorkoutPath(date, sessionId))).operation);
+    if (
+      operation &&
+      operation.date !== date &&
+      ['prepared', 'inflight', 'uncertain'].includes(operation.state)
+    )
+      throw new PublicError(
+        'An unresolved workout operation belongs to another date. Inspect it before proceeding.',
+      );
+    return { operation };
+  }
+  async previewSessionWorkout(date: string, sessionId: string) {
+    const current = await this.sessionDay('plans', date);
+    const day = current.day ? planV2.parse(current.day) : null;
+    const session = day?.sessions.find((item) => item.session_id === sessionId);
+    if (!session?.workout_link) throw new PublicError('The session has no local workout link.');
+    const [config, status, workout] = await Promise.all([
+      this.call('integrations/intervals/config'),
+      this.sessionWorkoutStatus(date, sessionId),
+      this.plannerWorkout(session.workout_link.workout_id),
+    ]);
+    const connection = z
+      .object({
+        connected: z.literal(true),
+        athlete_id: z.string().min(1),
+        workout_type: z.enum(['WORKOUT', 'NOTE']),
+      })
+      .parse(config);
+    return {
+      date,
+      revision: current.revision,
+      session,
+      workout: object.parse(workout.original),
+      workout_xml: workout.xml,
+      account: { athlete_id: connection.athlete_id, workout_type: connection.workout_type },
+      operation: status.operation,
+      warning:
+        'Review the account, workout and event. Upload can overwrite provider edits; missing start time uses 00:00. No provider change has been made.',
+    };
+  }
+  private async sessionWorkoutWrite(
+    date: string,
+    sessionId: string,
+    action: '' | '/delete' | '/reconcile' | '/cancel-prepared' | '/release',
+    body: Fields,
+    revision?: number,
+  ) {
+    await this.requireSessionWriteAccess(
+      action === '' || action === '/delete' ? 'workout_sync' : 'workout_recovery',
+    );
+    try {
+      const result = await this.call(
+        this.sessionWorkoutPath(date, sessionId) + action,
+        'POST',
+        body,
+        revision === undefined ? {} : { 'If-Match': String(existingRevision.parse(revision)) },
+      );
+      if (action === '/cancel-prepared')
+        return z.object({ cancelled: z.literal(true) }).parse(result);
+      if (action === '/release')
+        return z
+          .object({ released: z.literal(true), external_outcome: z.literal('unknown') })
+          .parse(result);
+      const day = planV2.parse(result.day);
+      const savedRevision = existingRevision.parse(result.revision);
+      if (day.date !== date || !day.sessions.some((item) => item.session_id === sessionId))
+        throw new PublicError('Unexpected workout result. Inspect the operation before retrying.');
+      return { day, revision: savedRevision };
+    } catch (error) {
+      if (error instanceof PublicError && !/HTTP 5\d\d/.test(error.message)) throw error;
+      throw new PublicError(
+        'Workout operation outcome is uncertain. Inspect its status and provider account; do not retry blindly.',
+      );
+    }
+  }
+  async syncSessionWorkout(
+    date: string,
+    sessionId: string,
+    revision: number,
+    athleteId: string,
+    workoutType: 'WORKOUT' | 'NOTE',
+    reviewedOperation: { operation_id: string; state: string } | null,
+  ) {
+    return this.sessionWorkoutWrite(
+      date,
+      sessionId,
+      '',
+      {
+        confirmed: true,
+        athlete_id: athleteId,
+        workout_type: workoutType,
+        reviewed_operation: reviewedOperation,
+      },
+      revision,
+    );
+  }
+  async deleteSessionWorkout(
+    date: string,
+    sessionId: string,
+    revision: number,
+    athleteId: string,
+    uid: string,
+    eventId: number,
+    reviewedOperation: { operation_id: string; state: string } | null,
+  ) {
+    return this.sessionWorkoutWrite(
+      date,
+      sessionId,
+      '/delete',
+      {
+        confirmed: true,
+        athlete_id: athleteId,
+        uid,
+        event_id: eventId,
+        reviewed_operation: reviewedOperation,
+      },
+      revision,
+    );
+  }
+  async reconcileSessionWorkout(
+    date: string,
+    sessionId: string,
+    eventId: number,
+    operationId: string,
+  ) {
+    return this.sessionWorkoutWrite(date, sessionId, '/reconcile', {
+      confirmed: true,
+      event_id: eventId,
+      operation_id: operationId,
+    });
+  }
+  async cancelPreparedSessionWorkout(date: string, sessionId: string, operationId: string) {
+    return this.sessionWorkoutWrite(date, sessionId, '/cancel-prepared', {
+      confirmed: true,
+      operation_id: operationId,
+    });
+  }
+  async releaseSessionWorkout(date: string, sessionId: string, operationId: string) {
+    return this.sessionWorkoutWrite(date, sessionId, '/release', {
+      confirmed: true,
+      operation_id: operationId,
+      provider_inspected: true,
+      prior_processes_stopped: true,
+      acknowledge_delayed_write: true,
+    });
+  }
   async saveSessionDay(kind: 'plans' | 'actuals', day: PlanV2 | ActualsV2, revision: number) {
+    await this.requireSessionWriteAccess(kind === 'plans' ? 'plan' : 'actual');
     const result = await this.call(`v2/sessions/${kind}/${day.date}`, 'PUT', day, {
       'If-Match': String(dailyRevision.parse(revision)),
     });
@@ -493,6 +711,7 @@ export class MetricCore {
     return { day: saved, revision: savedRevision };
   }
   async importSession(date: string, session: z.infer<typeof actualSessionV2>) {
+    await this.requireSessionWriteAccess('import');
     const result = await this.call('v2/sessions/actuals/import', 'POST', { date, session });
     const day = actualsV2.parse(result.day);
     const revision = existingRevision.parse(result.revision);
@@ -506,6 +725,7 @@ export class MetricCore {
     link: z.infer<typeof workoutLinkV2> | null,
     revision: number,
   ) {
+    await this.requireSessionWriteAccess('workout_link');
     const result = await this.call(
       `v2/sessions/plans/${date}/sessions/${encodeURIComponent(sessionId)}/workout-link`,
       'PUT',
@@ -546,6 +766,7 @@ export class MetricCore {
     swap: boolean,
     affectedLinks: z.infer<typeof affectedLinkV2>[],
   ) {
+    await this.requireSessionWriteAccess('move');
     const result = await this.call(
       `v2/sessions/plans/${date}/move`,
       'POST',

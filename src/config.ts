@@ -84,6 +84,7 @@ export const configuration = z
         ),
       ),
     METRICCORE_BASE_URL: base.default('https://metriccore.cloudfleet.de'),
+    SESSION_V2_ALLOW_EXPERIMENTAL_WRITES: flag,
     METRICCORE_RESOURCE_URI: optional.pipe(
       z
         .url({ protocol: /^https$/ })

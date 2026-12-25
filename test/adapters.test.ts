@@ -51,7 +51,13 @@ it('uses separate v2 sessions with revisions, explicit links and retry-safe impo
   });
   const scope = api()
     .get('/api/v2/sessions/capabilities')
-    .reply(200, { versions: ['DAY_PLAN v2', 'DAILY_ACTUALS v2'], import_idempotency: true })
+    .times(4)
+    .reply(200, {
+      versions: ['DAY_PLAN v2', 'DAILY_ACTUALS v2'],
+      import_idempotency: true,
+      write_access: 'experimental',
+      write_operations: { plan: 'experimental', import: 'experimental' },
+    })
     .get(`/api/v2/sessions/plans/${date}`)
     .reply(200, { day: plan, revision: 3 })
     .put(
@@ -66,12 +72,314 @@ it('uses separate v2 sessions with revisions, explicit links and retry-safe impo
     .reply(200, { day: actual, revision: 5, imported: false })
     .get(`/api/v2/sessions/actuals/${date}`)
     .reply(409, { error: 'legacy' });
-  expect((await metric.sessionCapabilities()).import_idempotency).toBe(true);
-  expect(await metric.sessionDay('plans', date)).toEqual({ day: plan, revision: 3 });
-  expect(await metric.saveSessionDay('plans', plan, 3)).toEqual({ day: plan, revision: 4 });
-  expect((await metric.importSession(date, session)).imported).toBe(true);
-  expect((await metric.importSession(date, session)).imported).toBe(false);
+  const experimental = new MetricCore(
+    config.METRICCORE_BASE_URL,
+    async () => 'upstream-access',
+    true,
+  );
+  expect((await experimental.sessionCapabilities()).import_idempotency).toBe(true);
+  expect(await experimental.sessionDay('plans', date)).toEqual({ day: plan, revision: 3 });
+  expect(await experimental.saveSessionDay('plans', plan, 3)).toEqual({ day: plan, revision: 4 });
+  expect((await experimental.importSession(date, session)).imported).toBe(true);
+  expect((await experimental.importSession(date, session)).imported).toBe(false);
   await expect(metric.sessionDay('actuals', date)).rejects.toThrow('legacy data exists');
+  scope.done();
+});
+
+it('blocks session v2 writes when approval is absent or experimental access is disabled', async () => {
+  const plan = planV2.parse({ version: 'DAY_PLAN v2', date, status: 'planned', sessions: [] });
+  const base = { versions: ['DAY_PLAN v2'], import_idempotency: true };
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, base)
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, { ...base, write_access: 'experimental' });
+  const experimental = new MetricCore(
+    config.METRICCORE_BASE_URL,
+    async () => 'upstream-access',
+    true,
+  );
+  await expect(experimental.saveSessionDay('plans', plan, 0)).rejects.toThrow('not approved');
+  await expect(metric.saveSessionDay('plans', plan, 0)).rejects.toThrow('not approved');
+  scope.done();
+});
+
+it('checks capability on every v2 mutation and blocks after approval is withdrawn', async () => {
+  const plan = planV2.parse({ version: 'DAY_PLAN v2', date, status: 'planned', sessions: [] });
+  const base = { versions: ['DAY_PLAN v2'], import_idempotency: true };
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, { ...base, write_access: 'approved', write_operations: { plan: 'approved' } })
+    .put(
+      `/api/v2/sessions/plans/${date}`,
+      (body: unknown) => JSON.stringify(body) === JSON.stringify(plan),
+    )
+    .reply(200, { day: plan, revision: 1 })
+    .get('/api/v2/sessions/capabilities')
+    .times(3)
+    .reply(200, {
+      ...base,
+      write_access: 'experimental',
+      write_operations: {
+        import: 'experimental',
+        workout_link: 'experimental',
+        move: 'experimental',
+      },
+    });
+  await metric.saveSessionDay('plans', plan, 0);
+  await expect(
+    metric.importSession(date, {
+      session_id: 'a',
+      sport: 'cycling',
+      sets: [],
+    }),
+  ).rejects.toThrow('not approved');
+  await expect(metric.setSessionWorkoutLink(date, 'p', null, 1)).rejects.toThrow('not approved');
+  await expect(metric.moveSessionPlan(date, '2026-03-11', 1, 0, false, [])).rejects.toThrow(
+    'not approved',
+  );
+  scope.done();
+});
+
+it('returns catalog, variant and personal identities without guessing from names', async () => {
+  const registry = {
+    catalog: {
+      version: 2,
+      exercises: [
+        {
+          id: 'squat',
+          name: { de: 'Kniebeuge', en: 'Squat' },
+          variants: [{ id: 'front', name: { de: 'Front', en: 'Front' }, load_convention: 'kg' }],
+          aliases: ['Squat'],
+        },
+      ],
+    },
+    personal: [
+      {
+        id: 'personal-1',
+        name: 'My squat',
+        exercise_id: 'squat',
+        variant_id: 'front',
+        revision: 1,
+        equipment_settings: 'rack',
+      },
+    ],
+  };
+  const scope = api().get('/api/exercises').reply(200, registry);
+  expect(await metric.exerciseRegistry()).toEqual(registry);
+  scope.done();
+});
+
+it('previews a versioned session workout with its reviewed provider account and operation', async () => {
+  const plan = {
+    version: 'DAY_PLAN v2',
+    date,
+    status: 'planned',
+    sessions: [
+      { session_id: 'p', sport: 'cycling', exercises: [], workout_link: { workout_id: 'wk' } },
+    ],
+  };
+  const scope = api()
+    .get(`/api/v2/sessions/plans/${date}`)
+    .reply(200, { day: plan, revision: 3 })
+    .get('/api/integrations/intervals/config')
+    .reply(200, { connected: true, athlete_id: 'account', workout_type: 'WORKOUT' })
+    .get(`/api/v2/sessions/plans/${date}/sessions/p/workout-sync`)
+    .reply(200, { operation: null })
+    .get('/api/planner/workouts/wk')
+    .reply(200, {
+      workout_id: 'wk',
+      original: { name: 'Synthetic ride' },
+      xml: '<workout/>',
+    });
+  expect(await metric.previewSessionWorkout(date, 'p')).toMatchObject({
+    revision: 3,
+    account: { athlete_id: 'account', workout_type: 'WORKOUT' },
+    workout: { name: 'Synthetic ride' },
+    workout_xml: '<workout/>',
+    operation: null,
+  });
+  scope.done();
+});
+
+it('does not retry a v2 workout action when the backend reports an uncertain outcome', async () => {
+  const experimental = new MetricCore(
+    config.METRICCORE_BASE_URL,
+    async () => 'upstream-access',
+    true,
+  );
+  const path = `/api/v2/sessions/plans/${date}/sessions/p/workout-sync`;
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      write_operations: { workout_sync: 'experimental' },
+    })
+    .post(path, {
+      confirmed: true,
+      athlete_id: 'account',
+      workout_type: 'WORKOUT',
+      reviewed_operation: null,
+    })
+    .matchHeader('if-match', '3')
+    .reply(502, { code: 'WORKOUT_SYNC_UNCERTAIN' });
+  await expect(
+    experimental.syncSessionWorkout(date, 'p', 3, 'account', 'WORKOUT', null),
+  ).rejects.toThrow('outcome is uncertain');
+  scope.done();
+});
+
+it('retains the original date of a completed operation after a local plan move', async () => {
+  const operation = {
+    operation_id: 'op',
+    date: '2026-03-09',
+    revision: 1,
+    workout_id: 'wk',
+    uid: 'uid',
+    athlete_id: 'account',
+    start_date_local: '2026-03-09T08:00:00',
+    workout_type: 'WORKOUT',
+    state: 'completed',
+    event_id: 1,
+    operation_kind: 'upload',
+  };
+  const scope = api()
+    .get(`/api/v2/sessions/plans/${date}/sessions/p/workout-sync`)
+    .reply(200, { operation });
+  expect((await metric.sessionWorkoutStatus(date, 'p')).operation).toEqual(operation);
+  scope.done();
+});
+
+it('sends reviewed identities for deletion and recovery without contacting a provider', async () => {
+  const experimental = new MetricCore(
+    config.METRICCORE_BASE_URL,
+    async () => 'upstream-access',
+    true,
+  );
+  const path = `/api/v2/sessions/plans/${date}/sessions/p/workout-sync`;
+  const capabilities = {
+    versions: ['DAY_PLAN v2'],
+    import_idempotency: true,
+    write_operations: { workout_sync: 'experimental', workout_recovery: 'experimental' },
+  };
+  const day = {
+    version: 'DAY_PLAN v2',
+    date,
+    status: 'planned',
+    sessions: [{ session_id: 'p', sport: 'cycling', exercises: [] }],
+  };
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, capabilities)
+    .post(`${path}/delete`, {
+      confirmed: true,
+      athlete_id: 'account',
+      uid: 'uid',
+      event_id: 17,
+      reviewed_operation: { operation_id: 'op', state: 'completed' },
+    })
+    .matchHeader('if-match', '3')
+    .reply(200, { day, revision: 4 })
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, capabilities)
+    .post(`${path}/reconcile`, { confirmed: true, event_id: 17, operation_id: 'op2' })
+    .reply(200, { day, revision: 5 })
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, capabilities)
+    .post(`${path}/cancel-prepared`, { confirmed: true, operation_id: 'op3' })
+    .reply(200, { cancelled: true });
+  expect(
+    await experimental.deleteSessionWorkout(date, 'p', 3, 'account', 'uid', 17, {
+      operation_id: 'op',
+      state: 'completed',
+    }),
+  ).toMatchObject({ revision: 4 });
+  expect(await experimental.reconcileSessionWorkout(date, 'p', 17, 'op2')).toMatchObject({
+    revision: 5,
+  });
+  expect(await experimental.cancelPreparedSessionWorkout(date, 'p', 'op3')).toEqual({
+    cancelled: true,
+  });
+  scope.done();
+});
+
+it('treats a malformed successful workout response as uncertain', async () => {
+  const experimental = new MetricCore(
+    config.METRICCORE_BASE_URL,
+    async () => 'upstream-access',
+    true,
+  );
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      write_operations: { workout_sync: 'experimental' },
+    })
+    .post(`/api/v2/sessions/plans/${date}/sessions/p/workout-sync`)
+    .reply(200, { revision: 4 });
+  await expect(
+    experimental.syncSessionWorkout(date, 'p', 3, 'account', 'WORKOUT', null),
+  ).rejects.toThrow('outcome is uncertain');
+  scope.done();
+});
+
+it('treats a lost workout response as uncertain without retrying', async () => {
+  const experimental = new MetricCore(
+    config.METRICCORE_BASE_URL,
+    async () => 'upstream-access',
+    true,
+  );
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      write_operations: { workout_sync: 'experimental' },
+    })
+    .post(`/api/v2/sessions/plans/${date}/sessions/p/workout-sync`)
+    .replyWithError('synthetic connection failure');
+  await expect(
+    experimental.syncSessionWorkout(date, 'p', 3, 'account', 'WORKOUT', null),
+  ).rejects.toThrow('outcome is uncertain');
+  scope.done();
+});
+
+it('requires per-operation approval and retains unknown external outcome on manual release', async () => {
+  const experimental = new MetricCore(
+    config.METRICCORE_BASE_URL,
+    async () => 'upstream-access',
+    true,
+  );
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      write_operations: { plan: 'experimental' },
+    })
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      write_operations: { workout_recovery: 'experimental' },
+    })
+    .post(`/api/v2/sessions/plans/${date}/sessions/p/workout-sync/release`, {
+      confirmed: true,
+      operation_id: 'op',
+      provider_inspected: true,
+      prior_processes_stopped: true,
+      acknowledge_delayed_write: true,
+    })
+    .reply(200, { released: true, external_outcome: 'unknown' });
+  await expect(
+    experimental.syncSessionWorkout(date, 'p', 1, 'account', 'WORKOUT', null),
+  ).rejects.toThrow('not approved');
+  expect(await experimental.releaseSessionWorkout(date, 'p', 'op')).toEqual({
+    released: true,
+    external_outcome: 'unknown',
+  });
   scope.done();
 });
 

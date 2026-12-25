@@ -5,7 +5,11 @@ import { MetricCore } from '../adapters/metriccore.js';
 import { Planner } from './planner.js';
 
 export function context(c: Config, oidc: OIDC, sub: string) {
-  const metric = new MetricCore(c.METRICCORE_BASE_URL, () => oidc.getMetricCoreAccessToken(sub));
+  const metric = new MetricCore(
+    c.METRICCORE_BASE_URL,
+    () => oidc.getMetricCoreAccessToken(sub),
+    c.SESSION_V2_ALLOW_EXPERIMENTAL_WRITES,
+  );
   const api = new Intervals(metric);
   const planner = new Planner(sub, api, metric);
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: c.TZ }).format(new Date());

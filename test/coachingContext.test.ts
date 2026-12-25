@@ -31,6 +31,83 @@ const base = {
 };
 const input = { date, history_days: 28, planning_days: 7, timezone: 'America/Los_Angeles' };
 
+it('preserves explicit v2 sessions and compares provider events by identity, not date alone', async () => {
+  const v2Plan = {
+    date,
+    version: 'DAY_PLAN v2',
+    sessions: [
+      {
+        session_id: 'p1',
+        sport: 'cycling',
+        workout_link: { provider: 'intervals', uid: 'uid-1', event_id: 1 },
+      },
+      {
+        session_id: 'p2',
+        sport: 'cycling',
+        workout_link: { provider: 'intervals', uid: 'uid-2', event_id: 2 },
+      },
+    ],
+  };
+  const actual = { date, session_id: 'a1', planned_session_id: 'p1', provider_activity: null };
+  const server = nock(config.METRICCORE_BASE_URL)
+    .get('/api/training/coaching-context')
+    .query(true)
+    .reply(200, {
+      ...base,
+      cycling: { ...base.cycling, v2_sessions: [actual], v2_sessions_truncated: false },
+      planning: {
+        ...base.planning,
+        today: v2Plan,
+        upcoming: [v2Plan],
+        actual_sessions_v2: [actual],
+      },
+    })
+    .get('/api/integrations/intervals/config')
+    .times(4)
+    .reply(200, { connected: true, athlete_id: 'synthetic', workout_type: 'WORKOUT' })
+    .get('/api/integrations/intervals/profile')
+    .query(true)
+    .reply(200, { profile: { id: 1, ftp: 250 } })
+    .get('/api/integrations/intervals/activities')
+    .query(true)
+    .reply(200, { items: [] })
+    .get('/api/integrations/intervals/training-load')
+    .query(true)
+    .reply(200, { items: [] })
+    .get('/api/integrations/intervals/events')
+    .query(true)
+    .reply(200, {
+      items: [
+        {
+          id: 1,
+          uid: 'uid-1',
+          start_date_local: `${date}T08:00:00`,
+          category: 'WORKOUT',
+          type: 'Ride',
+        },
+        {
+          id: 3,
+          uid: 'other',
+          start_date_local: `${date}T09:00:00`,
+          category: 'WORKOUT',
+          type: 'Ride',
+        },
+      ],
+    });
+  const result = await getCoachingContext(clients(), input);
+  expect(result.planning.actual_sessions_v2).toEqual([actual]);
+  expect(result.cycling.v2_sessions).toEqual([actual]);
+  expect(result.planning.potential_discrepancies).toEqual(
+    expect.arrayContaining([
+      { date, event_id: 3, kind: 'external_event_without_explicit_v2_link' },
+      { date, event_id: 2, kind: 'linked_v2_event_not_seen_on_plan_date' },
+    ]),
+  );
+  expect(result.planning.potential_discrepancies).toHaveLength(2);
+  expect(coachingContextOutput.parse(result).planning.actual_sessions_v2).toEqual([actual]);
+  server.done();
+});
+
 function clients() {
   const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => 'synthetic');
   return { metric, api: new Intervals(metric), c: config };

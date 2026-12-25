@@ -244,7 +244,7 @@ it.each(['DCR', 'CIMD'])(
           },
         },
       });
-      expect(tools).toHaveLength(41);
+      expect(tools).toHaveLength(50);
       for (const name of [
         'log_get',
         'get_plan_v2',
@@ -260,6 +260,11 @@ it.each(['DCR', 'CIMD'])(
         'import_activity_v2',
         'set_workout_link_v2',
         'move_plan_v2',
+        'sync_session_workout_v2',
+        'delete_session_workout_v2',
+        'reconcile_session_workout_v2',
+        'cancel_prepared_session_workout_v2',
+        'release_session_workout_v2',
       ])
         expect(tools.find((t) => t.name === name)?.annotations?.readOnlyHint).toBe(false);
       for (const name of [
@@ -267,6 +272,10 @@ it.each(['DCR', 'CIMD'])(
         'get_masterplan',
         'get_masterplan_history',
         'coach_dashboard',
+        'get_exercise_registry_v2',
+        'propose_plan_v2',
+        'preview_session_workout_v2',
+        'get_session_workout_status_v2',
       ])
         expect(tools.find((t) => t.name === name)?.annotations).toMatchObject({
           readOnlyHint: false,
@@ -340,6 +349,13 @@ it.each(['DCR', 'CIMD'])(
       })
         .get('/api/v2/sessions/plans/2026-03-15')
         .reply(200, { day: v2Plan, revision: 1 })
+        .get('/api/v2/sessions/capabilities')
+        .reply(200, {
+          versions: ['DAY_PLAN v2'],
+          import_idempotency: true,
+          write_access: 'approved',
+          write_operations: { plan: 'approved' },
+        })
         .put('/api/v2/sessions/plans/2026-03-15', v2Plan)
         .matchHeader('if-match', '1')
         .reply(200, { day: v2Plan, revision: 2 });
@@ -661,7 +677,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 41 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: tools.length },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],

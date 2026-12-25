@@ -1,5 +1,6 @@
 import { App } from '@modelcontextprotocol/ext-apps';
 import type { DailyPlan, PlanTargetOperation } from '../engine/dailyPlan.js';
+import type { PlanV2 } from '../engine/sessionV2.js';
 
 type Training = {
   date: string;
@@ -13,6 +14,11 @@ type Proposal = {
   has_actuals: boolean;
   targetOperations?: PlanTargetOperation[];
 };
+type ProposalV2 = {
+  proposal: PlanV2;
+  current: { plan: PlanV2 | null; revision: number };
+  reason: string;
+};
 type State = 'checking' | 'open' | 'saving' | 'saved' | 'conflict' | 'uncertain' | 'unavailable';
 
 const app = new App({ name: 'MetricCore Plan-Freigabe', version: '1.0.0' });
@@ -21,6 +27,7 @@ if (!root) throw new Error('Missing app root');
 const container: HTMLElement = root;
 let data: Proposal;
 let plan: DailyPlan;
+let dataV2: ProposalV2 | undefined;
 let targetOperations: PlanTargetOperation[] | undefined;
 let state: State = 'checking';
 let notice = '';
@@ -60,6 +67,10 @@ function field(
   return wrapper;
 }
 function render() {
+  if (dataV2) {
+    renderV2();
+    return;
+  }
   container.replaceChildren();
   const header = el('header');
   header.append(
@@ -101,6 +112,46 @@ function render() {
       container.append(
         el('p', 'Entfernte Übungen werden einschließlich ihrer Zusatzdaten gelöscht.'),
       );
+  }
+  function renderV2() {
+    if (!dataV2) return;
+    container.replaceChildren();
+    container.append(el('h1', `${dataV2.proposal.date} · Tagesplan v2`));
+    container.append(el('p', dataV2.reason));
+    const message = el(
+      'p',
+      notice ||
+        (
+          {
+            checking: 'Aktuellen Plan prüfen …',
+            open: 'Vorschlag – noch nicht gespeichert.',
+            saving: 'Plan wird gespeichert …',
+            saved: 'Gespeichert',
+            conflict: 'Der Plan hat sich geändert. Bitte einen neuen Vorschlag erstellen.',
+            uncertain:
+              'Der Speicherstatus ist unklar. Nicht erneut speichern; den aktuellen Plan prüfen.',
+            unavailable: 'Planprüfung nicht verfügbar. Bitte im Chat fortfahren.',
+          } satisfies Record<State, string>
+        )[state],
+    );
+    message.setAttribute('role', 'status');
+    container.append(message);
+    container.append(
+      el(
+        'p',
+        'Nur der lokale Plan wird geändert. Ist-Daten und externe Workouts bleiben unverändert.',
+      ),
+      el('h2', `Gespeicherter Plan · Revision ${dataV2.current.revision}`),
+      el('pre', JSON.stringify(dataV2.current.plan, null, 2)),
+      el('h2', 'Vollständiger Vorschlag'),
+      el('pre', JSON.stringify(dataV2.proposal, null, 2)),
+    );
+    const actions = el('footer');
+    actions.append(button('Speichern', () => void save(), state !== 'open'));
+    actions.append(button('Im Chat ändern', () => void changeInChat(), state === 'saving'));
+    if (state === 'conflict' || state === 'uncertain')
+      actions.append(button('Neuen Stand ansehen', () => void checkCurrent()));
+    container.append(actions);
   }
   const gym = el('section');
   const gymHeading = el('h2', '□ Gym');
@@ -235,6 +286,45 @@ async function call(name: string, args: Record<string, unknown>) {
   return result.structuredContent;
 }
 async function checkCurrent(afterUncertain = false) {
+  if (dataV2) {
+    const previous = state;
+    state = 'checking';
+    notice = '';
+    render();
+    try {
+      const current = await call('get_plan_v2', { date: dataV2.proposal.date });
+      if (typeof current.revision !== 'number') throw new Error('Ungültige Revision');
+      if (current.revision !== dataV2.current.revision) {
+        state = same(current.day, dataV2.proposal) ? 'saved' : 'conflict';
+        if (state === 'conflict')
+          notice = `Aktueller Stand (Revision ${current.revision}): ${JSON.stringify(current.day)}`;
+        else if (afterUncertain || previous === 'uncertain') {
+          try {
+            await app.updateModelContext({
+              content: [
+                {
+                  type: 'text',
+                  text: `Der gespeicherte Plan wurde bestätigt: ${JSON.stringify(current)}`,
+                },
+              ],
+            });
+          } catch {
+            notice = 'Gespeichert. Der Chat konnte nicht automatisch informiert werden.';
+          }
+        }
+      } else if (previous === 'conflict') {
+        state = 'conflict';
+      } else if (afterUncertain || previous === 'uncertain') {
+        state = 'uncertain';
+        notice =
+          'Noch keine Änderung sichtbar. Ein laufender Speicherauftrag könnte später eintreffen; bitte nicht erneut speichern.';
+      } else state = 'open';
+    } catch {
+      state = previous === 'uncertain' ? 'uncertain' : 'unavailable';
+    }
+    render();
+    return;
+  }
   const previous = state;
   state = 'checking';
   notice = '';
@@ -279,11 +369,13 @@ async function save() {
   notice = '';
   render();
   try {
-    const result = await call('save_daily_plan', {
-      plan,
-      revision: data.current.revision,
-      ...(targetOperations?.length ? { targetOperations } : {}),
-    });
+    const result = dataV2
+      ? await call('save_plan_v2', { plan: dataV2.proposal, revision: dataV2.current.revision })
+      : await call('save_daily_plan', {
+          plan,
+          revision: data.current.revision,
+          ...(targetOperations?.length ? { targetOperations } : {}),
+        });
     state = 'saved';
     try {
       await app.updateModelContext({
@@ -323,7 +415,9 @@ async function changeInChat() {
       content: [
         {
           type: 'text',
-          text: `${state === 'saved' ? 'Gespeicherter Plan' : 'Bearbeiteter, nicht gespeicherter Vorschlag'}: ${JSON.stringify(plan)}. Ursprüngliche Revision: ${data.current.revision}. Übungsoperationen: ${JSON.stringify(targetOperations ?? [])}`,
+          text: dataV2
+            ? `${state === 'saved' ? 'Gespeicherter Plan' : 'Nicht gespeicherter Vorschlag'}: ${JSON.stringify(dataV2.proposal)}. Ursprüngliche Revision: ${dataV2.current.revision}.`
+            : `${state === 'saved' ? 'Gespeicherter Plan' : 'Bearbeiteter, nicht gespeicherter Vorschlag'}: ${JSON.stringify(plan)}. Ursprüngliche Revision: ${data.current.revision}. Übungsoperationen: ${JSON.stringify(targetOperations ?? [])}`,
         },
       ],
     });
@@ -338,6 +432,17 @@ async function changeInChat() {
 }
 app.ontoolresult = (result) => {
   if (!result.structuredContent) return;
+  if (
+    (result.structuredContent.proposal as { version?: unknown } | undefined)?.version ===
+    'DAY_PLAN v2'
+  ) {
+    dataV2 = result.structuredContent as ProposalV2;
+    state = 'checking';
+    render();
+    void checkCurrent();
+    return;
+  }
+  dataV2 = undefined;
   data = result.structuredContent as Proposal;
   plan = structuredClone(data.proposal);
   targetOperations = data.targetOperations
