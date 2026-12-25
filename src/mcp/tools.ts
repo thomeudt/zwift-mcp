@@ -6,6 +6,8 @@ import { changes, gymSet } from '../adapters/metriccore.js';
 import { adapter as strava } from '../adapters/strava.js';
 import { adapter as zwift } from '../adapters/zwiftUnofficial.js';
 import { dailyPlan } from '../engine/dailyPlan.js';
+import { proposePlan, proposalText } from '../engine/planProposal.js';
+import { planAppUri } from './planAppResource.js';
 import { workout } from '../engine/workout.js';
 import { serialize, type Context } from './context.js';
 
@@ -53,6 +55,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     shape: S,
     run: (input: z.output<z.ZodObject<S>>) => Promise<Result> | Result,
     mode: 'read' | 'local' | 'write' | 'append' | 'delete' = 'read',
+    resourceUri?: string,
   ) {
     const read = mode === 'read' || mode === 'local';
     const schema = z.strictObject(shape);
@@ -61,6 +64,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
       {
         description,
         inputSchema: schema,
+        ...(resourceUri ? { _meta: { ui: { resourceUri } } } : {}),
         annotations: {
           readOnlyHint: read,
           openWorldHint: mode !== 'local',
@@ -88,7 +92,15 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
           const result = read ? await run(input) : await serialize(sub, async () => run(input));
           return {
             structuredContent: result,
-            content: [{ type: 'text' as const, text: summary(name, result) }],
+            content: [
+              {
+                type: 'text' as const,
+                text:
+                  name === 'propose_daily_plan'
+                    ? proposalText(result as Awaited<ReturnType<typeof proposePlan>>)
+                    : summary(name, result),
+              },
+            ],
           };
         } catch (e) {
           const text =
@@ -238,8 +250,28 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     ({ limit, offset }) => metric.masterplanHistory(limit, offset),
   );
   add(
+    'propose_daily_plan',
+    'Propose a complete DAY_PLAN v1 for user review without saving. First read get_daily_plan and provide its revision (0 if absent). The user can approve and save in the card. If the card is unavailable, show the proposal and ask for explicit consent before save_daily_plan. Do not call save_daily_plan again if the card already saved.',
+    {
+      plan: dailyPlan,
+      revision: z
+        .int()
+        .nonnegative()
+        .describe('Revision from get_daily_plan; 0 means no saved plan.'),
+      reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(1000)
+        .describe('Short explanation for the proposed plan.'),
+    },
+    ({ plan, revision, reason }) => proposePlan(metric, plan, revision, reason),
+    'read',
+    planAppUri,
+  );
+  add(
     'save_daily_plan',
-    'Read get_daily_plan first, review and modify the complete DAY_PLAN v1, then save with its revision. For a new date explicitly send revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts.',
+    'First use propose_daily_plan for user review. Call this tool only after explicit user consent, and never call it again if the card already saved. Read get_daily_plan first, then save the complete DAY_PLAN v1 with its revision. For a new date use revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts.',
     {
       plan: dailyPlan,
       revision: z

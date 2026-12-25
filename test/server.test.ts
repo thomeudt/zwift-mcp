@@ -210,7 +210,16 @@ it.each(['DCR', 'CIMD'])(
           },
         },
       });
-      expect(tools).toHaveLength(27);
+      expect(tools).toHaveLength(28);
+      const proposalTool = tools.find((t) => t.name === 'propose_daily_plan');
+      expect(proposalTool?.annotations?.readOnlyHint).toBe(true);
+      expect(proposalTool?._meta?.ui).toEqual({
+        resourceUri: 'ui://metriccore/daily-plan-approval-v1.html',
+      });
+      const uiResource = await client.readResource({
+        uri: 'ui://metriccore/daily-plan-approval-v1.html',
+      });
+      expect(uiResource.contents[0]?.mimeType).toBe('text/html;profile=mcp-app');
       expect(tools.find((t) => t.name === 'save_daily_plan')?.description).toContain(
         'split top and backoff',
       );
@@ -240,6 +249,25 @@ it.each(['DCR', 'CIMD'])(
       const plan = JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8')) as {
         date: string;
       };
+      const proposalReads = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+      })
+        .get(`/api/daily-plans/${plan.date}`)
+        .reply(200, { plan: null, revision: 0 })
+        .get('/api/actuals')
+        .query(true)
+        .reply(200, { items: [], pagination: { hasMore: false, nextOffset: null } });
+      const proposal = await client.callTool({
+        name: 'propose_daily_plan',
+        arguments: { plan, revision: 0, reason: 'Test' },
+      });
+      expect(proposal.structuredContent).toMatchObject({
+        proposal: plan,
+        current: { plan: null, revision: 0 },
+        comparable: null,
+      });
+      expect(JSON.stringify(proposal.content)).toContain('Nichts gespeichert');
+      proposalReads.done();
       const rule =
         'Each gym.targets entry must describe one set type. Split top and backoff sets or different set schemes into separate entries.';
       const rejectedPlan = nock(config.METRICCORE_BASE_URL, {
@@ -388,7 +416,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 27 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 28 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],

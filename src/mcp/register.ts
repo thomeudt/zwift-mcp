@@ -1,13 +1,30 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { tools } from './tools.js';
 import { week, type Context } from './context.js';
+import { planAppMime, planAppUri } from './planAppResource.js';
 export function register(ctx: Context) {
   const server = new McpServer({ name: 'zwift-mcp', version: '0.1.0' });
   tools(server, ctx);
   const json = (uri: URL, value: unknown) => ({
     contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(value) }],
   });
+  server.registerResource(
+    'daily-plan-approval',
+    planAppUri,
+    { mimeType: planAppMime, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } } },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: planAppMime,
+          text: await readFile(new URL('../../dist/ui/approval.html', import.meta.url), 'utf8'),
+          _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } },
+        },
+      ],
+    }),
+  );
   server.registerResource(
     'zones',
     'zwift://athlete/zones',

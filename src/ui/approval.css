@@ -1,0 +1,87 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  background: #fff;
+  color: #17212b;
+}
+:root[data-theme='dark'] {
+  background: #161a20;
+  color: #f3f5f7;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  padding: 16px;
+}
+h1 {
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+h2 {
+  font-size: 1.1rem;
+}
+.gym {
+  color: #1768b4;
+}
+.ride {
+  color: #c33b3b;
+}
+:root[data-theme='dark'] .gym {
+  color: #8bc6ff;
+}
+:root[data-theme='dark'] .ride {
+  color: #ff9a9a;
+}
+.reason-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+section {
+  border-top: 1px solid #8794a2;
+  margin-top: 16px;
+}
+article {
+  border: 1px solid #8794a2;
+  padding: 12px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+label {
+  display: block;
+  margin: 8px 0;
+}
+label span {
+  display: block;
+}
+input,
+button,
+summary {
+  font: inherit;
+  font-size: 16px;
+  min-height: 44px;
+}
+input {
+  width: 100%;
+  padding: 8px;
+}
+button {
+  padding: 8px 12px;
+  margin: 4px;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+summary {
+  cursor: pointer;
+}
