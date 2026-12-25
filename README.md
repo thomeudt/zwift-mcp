@@ -229,6 +229,11 @@ confirmed, check both services before retrying.
 `log_write` merges nested object fields. An explicitly supplied array replaces
 the existing array. Use `gym_append_sets` to add sets. Set
 `ride_from_activity_id` to import ride data into the selected date.
+These writes use MetricCore's atomic date-based update. Existing duplicate
+entries or incompatible legacy data are not changed automatically. Appending
+is not idempotent: check the day before retrying an uncertain result. Update
+MetricCore first in any separately approved rollout; this MCP will not fall
+back to unsafe writes against an older backend.
 
 Clients that support MCP resources can read `zwift://athlete/zones`,
 `zwift://workouts/{id}.zwo`, and `zwift://plan/week`. The available prompts are

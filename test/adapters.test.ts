@@ -8,16 +8,6 @@ import { config } from './config.js';
 
 const date = '2026-03-10';
 const sets = [{ exercise: 'Squat', reps: 8, load: 60 }];
-const row = {
-  id: 42,
-  user_id: '1',
-  date,
-  data: { date, extra: true, gym: { sets, volume_kg: 480 }, ride: { RPE: 5 } },
-};
-const page = (items: unknown[], hasMore = false) => ({
-  items,
-  pagination: { hasMore, nextOffset: hasMore ? 30 : null, total: 31, offset: 0, limit: 30 },
-});
 const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => 'upstream-access');
 const intervals = new Intervals(metric);
 const authorization = { authorization: 'Bearer upstream-access' };
@@ -180,27 +170,13 @@ it('uses MetricCore for per-user Intervals configuration and ride import without
     });
   const ride = importedRide(await intervals.activity('i42'));
   const actuals = api()
-    .get('/api/actuals?limit=30&offset=0')
-    .reply(200, page([{ ...row, date: '2026-03-11' }], true))
-    .get('/api/actuals?limit=30&offset=30')
-    .reply(200, page([row]))
-    .put('/api/actuals/42', {
+    .patch('/api/actuals/by-date/' + date, { changes: { ride }, append: false })
+    .reply(200, {
       date,
-      extra: true,
-      gym: { sets },
-      ride: {
-        RPE: 5,
-        done: true,
-        duration_min: 30,
-        NP_W: 189,
-        avg_HR: 134,
-        cadence_rpm: 88,
-        HR_drift_pct: 0,
-        HF_drift_pct: 0,
-        notes: 'Zwift',
-      },
-    })
-    .reply(200, { changes: 1 });
+      id: 42,
+      before: { ride: { NP_W: null } },
+      after: { ride },
+    });
   expect((await metric.write(date, { ride })).before).toMatchObject({ ride: { NP_W: null } });
   calls.done();
   actuals.done();
@@ -217,50 +193,60 @@ it('refuses Intervals operations when the MetricCore user has no connected accou
 it('appends gym sets while preserving ride fields', async () => {
   const extra = { exercise: 'Row', reps: 6 };
   const calls = api()
-    .get('/api/actuals?limit=30&offset=0')
-    .reply(200, page([row]))
-    .put('/api/actuals/42', {
+    .patch('/api/actuals/by-date/' + date, { changes: { gym: { sets: [extra] } }, append: true })
+    .reply(200, {
       date,
-      extra: true,
-      ride: { RPE: 5 },
-      gym: { sets: [...sets, extra] },
-    })
-    .reply(200, { changes: 1 });
-  await metric.write(date, { gym: { sets: [extra] } }, true);
+      id: 42,
+      before: { gym: { sets } },
+      after: { gym: { sets: [...sets, extra] } },
+    });
+  expect(await metric.write(date, { gym: { sets: [extra] } }, true)).toMatchObject({
+    before: { gym: { sets } },
+    after: { gym: { sets: [...sets, extra] } },
+  });
   calls.done();
 });
 
 it('records a morning check separately and retains it when later actuals arrive', async () => {
   const check = { energy: 'fit', soreness: 'none', discomfort: 'none' };
-  const morning = { date, sleep_h: 8, stress: 'grün', morning_check: check };
-  const entry = { ...row, data: morning };
   const ride = { done: true, NP_W: 190 };
   const calls = api()
-    .get('/api/actuals?limit=30&offset=0')
-    .reply(200, page([]))
-    .post('/api/actuals', morning)
-    .reply(201, { id: row.id })
-    .get('/api/actuals?limit=30&offset=0')
-    .reply(200, page([entry]))
-    .put('/api/actuals/42', { ...morning, ride })
-    .reply(200, { changes: 1 })
-    .get('/api/actuals?limit=30&offset=0')
-    .reply(200, page([{ ...entry, data: { ...morning, ride } }]))
-    .put('/api/actuals/42', { ...morning, ride, morning_check: { ...check, energy: 'tired' } })
-    .reply(200, { changes: 1 });
+    .patch('/api/actuals/by-date/' + date, {
+      changes: { sleep_h: 8, stress: 'grün', morning_check: check },
+      append: false,
+    })
+    .reply(200, {
+      date,
+      id: 42,
+      before: {},
+      after: { sleep_h: 8, stress: 'grün', morning_check: check },
+    })
+    .patch('/api/actuals/by-date/' + date, { changes: { ride }, append: false })
+    .reply(200, { date, id: 42, before: {}, after: { ride } })
+    .patch('/api/actuals/by-date/' + date, {
+      changes: { morning_check: { energy: 'tired' } },
+      append: false,
+    })
+    .reply(200, {
+      date,
+      id: 42,
+      before: { morning_check: { energy: 'fit' } },
+      after: { morning_check: { energy: 'tired' } },
+    });
   await metric.write(date, { sleep_h: 8, stress: 'grün', morning_check: check });
   await metric.write(date, { ride });
   await metric.write(date, { morning_check: { energy: 'tired' } });
   calls.done();
 });
 
-it('stops at an older date and creates a new day', async () => {
+it('rejects ambiguous records and older backends without unsafe fallback', async () => {
   const calls = api()
-    .get('/api/actuals?limit=30&offset=0')
-    .reply(200, page([{ ...row, date: '2026-02-01' }], true))
-    .post('/api/actuals', { date, sleep_h: 8 })
-    .reply(201, { id: 5 });
-  expect((await metric.write(date, { sleep_h: 8 })).id).toBe(5);
+    .patch('/api/actuals/by-date/' + date)
+    .reply(409, { error: 'Multiple entries exist' })
+    .patch('/api/actuals/by-date/' + date)
+    .reply(404, { error: 'Not found' });
+  await expect(metric.write(date, { sleep_h: 8 })).rejects.toThrow('multiple records');
+  await expect(metric.write(date, { sleep_h: 8 })).rejects.toThrow('updated MetricCore backend');
   calls.done();
 });
 

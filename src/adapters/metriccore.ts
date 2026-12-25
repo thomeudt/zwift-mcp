@@ -100,25 +100,6 @@ export type ScheduledWorkout = {
   workout_id: string;
   event_id: number;
 };
-const record = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
-function merge(old: Fields, patch: Fields) {
-  const value = { ...old },
-    before: Fields = {};
-  for (const [k, v] of Object.entries(patch)) {
-    if (['__proto__', 'prototype', 'constructor'].includes(k))
-      throw new PublicError('Unsupported field.');
-    const prev = old[k];
-    if (record(v)) {
-      const nested = merge(record(prev) ? prev : {}, v);
-      value[k] = nested.value;
-      before[k] = nested.before;
-    } else {
-      value[k] = v;
-      before[k] = prev ?? null;
-    }
-  }
-  return { value, before };
-}
 const page = z.object({
   items: z.array(
     z.object({ id: z.int(), date: z.iso.date(), data: z.looseObject({ date: z.iso.date() }) }),
@@ -168,6 +149,14 @@ export class MetricCore {
         throw new PublicError(
           'Invalid masterplan revision or structured section. Check the version and preserve the JSON section format.',
         );
+    }
+    if (path.startsWith('actuals/by-date/')) {
+      if (res.status === 409)
+        throw new PublicError(
+          'Training entry could not be updated: the date has multiple records, incompatible stored data, or changed concurrently. Review the records before retrying.',
+        );
+      if (res.status === 404)
+        throw new PublicError('Atomic training updates require the updated MetricCore backend.');
     }
     if (res.status === 409 && path.startsWith('daily-plans/')) throw new PublicError(dailyConflict);
     if (res.status === 404 && path.startsWith('daily-plans/') && method === 'POST')
@@ -400,27 +389,10 @@ export class MetricCore {
     }
   }
   async write(date: string, patch: z.infer<typeof changes>, append = false) {
-    const row = await this.day(date);
-    const old = row?.data ?? { date };
-    if (row && row.data.date !== date) throw new PublicError('Inconsistent training date.');
-    let delta: Fields = patch;
-    if (append) {
-      const sets = record(old.gym) ? old.gym.sets : undefined;
-      if (sets !== undefined && sets !== null && !Array.isArray(sets))
-        throw new PublicError('Invalid stored gym sets.');
-      delta = {
-        ...patch,
-        gym: { ...patch.gym, sets: [...(sets ?? []), ...(patch.gym?.sets ?? [])] },
-      };
-    }
-    const { value, before } = merge(old, delta);
-    if (record(value.gym)) {
-      value.gym = { ...value.gym };
-      delete (value.gym as Fields).volume_kg;
-    }
-    const result = row
-      ? await this.call('actuals/' + row.id, 'PUT', value)
-      : await this.call('actuals', 'POST', value);
-    return { date, id: row?.id ?? result.id, before, after: delta };
+    const result = z
+      .object({ date: z.iso.date(), id: z.int(), before: object, after: object })
+      .parse(await this.call('actuals/by-date/' + date, 'PATCH', { changes: patch, append }));
+    if (result.date !== date) throw new PublicError('Unexpected updated training date.');
+    return result;
   }
 }
