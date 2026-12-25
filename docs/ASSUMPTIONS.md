@@ -98,12 +98,21 @@
 - Masterplan reads and the dashboard can create an initial MetricCore snapshot
   on first access. The corresponding MCP tools therefore are not annotated
   `readOnly`, although they do not alter plan contents.
-- Session v2 is experimental. MetricCore advertises `write_access` as
-  `experimental`; MCP blocks v2 mutations by default, checks capabilities
-  for the specific operation and version before each mutation and refuses missing approval. The optional
-  `SESSION_V2_ALLOW_EXPERIMENTAL_WRITES=true` is for isolated synthetic tests
-  only and is not production approval. The v2 proposal and exercise registry
-  tools may initialize backend storage, so they are not annotated `readOnly`.
+- Existing session days retain their stored format, even past cutover. For new
+  days, `default_format=v2` selects v2 regardless of `cutover_date`;
+  `default_format=v1` selects v1 before the inclusive v2 cutover and v2 on/after
+  it (or v1 on every date when no cutover is set). MCP fails closed when
+  either policy field is absent. An explicitly null `cutover_date` means no
+  boundary; an omitted `cutover_date` is unavailable, not equivalent to null.
+  Date-specific provider writes also fail closed unless both fields are present.
+- Session v2 mutations check server capabilities for the specific operation
+  and version before every write, and tool descriptions continue to require
+  explicit user approval. Server access marked `approved` needs no additional
+  MCP opt-in. Access marked `experimental` remains blocked unless
+  `SESSION_V2_ALLOW_EXPERIMENTAL_WRITES=true`; this setting does not replace
+  user approval. Missing capability or operation approval is always denied.
+  The v2 proposal and exercise registry tools may initialize backend storage,
+  so they are not annotated `readOnly`.
 - The v2 workout preview includes the exact local ZWO, plan revision, account,
   category and last operation. Upload and deletion require explicit approval
   of that snapshot; changed operation state or plan revision causes a conflict.

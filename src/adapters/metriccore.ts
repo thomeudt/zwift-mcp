@@ -210,6 +210,14 @@ export class MetricCore {
           .json()
           .catch(() => undefined),
       );
+      if (error.success && error.data.code === 'SESSION_V2_REQUIRED')
+        throw new PublicError(
+          'MetricCore requires a v2 training session for this date (SESSION_V2_REQUIRED). Use the v2 session tools; do not retry with a legacy v1 write.',
+        );
+      if (error.success && error.data.code === 'SESSION_V1_REQUIRED')
+        throw new PublicError(
+          'MetricCore requires a legacy v1 training day for this date (SESSION_V1_REQUIRED). Use the legacy training tools; do not retry with a v2 write.',
+        );
       if (error.success && error.data.code === 'SESSION_V2_UPGRADE_REQUIRED')
         throw new PublicError(
           'This date or range contains v2 sessions. Use the versioned session tools; do not overwrite or project it as v1.',
@@ -419,14 +427,17 @@ export class MetricCore {
     return { date: saved.date, status: saved.status, plan: saved, revision: savedRevision };
   }
   async sessionCapabilities() {
-    return z
+    const capabilities = z
       .object({
         versions: z.array(z.string()),
         import_idempotency: z.boolean(),
+        cutover_date: z.iso.date().nullable().optional(),
+        default_format: z.enum(['v1', 'v2']).nullable().optional(),
         write_access: z.enum(['experimental', 'approved']).optional(),
         write_operations: z.record(z.string(), z.enum(['experimental', 'approved'])).optional(),
       })
       .parse(await this.call('v2/sessions/capabilities'));
+    return capabilities;
   }
   async exerciseRegistry() {
     const identity = z.string().min(1);
