@@ -1,5 +1,10 @@
 # Zwift MCP
 
+[![CI](https://github.com/thomeudt/zwift-mcp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/thomeudt/zwift-mcp/actions/workflows/ci.yml?query=branch%3Amain)
+
+The shared reliability and data integrity plan is maintained in
+[MetricCore's roadmap](https://github.com/thomeudt/metriccore/blob/main/docs/ROADMAP.md).
+
 Connect Claude and ChatGPT to your training over Streamable HTTP. Build Zwift
 workouts, schedule them via Intervals.icu, and manage rides, strength training,
 and daily records in MetricCore. The 29 tools enabled by default are available at
@@ -115,6 +120,10 @@ These commands use the default port and `DB_PATH=./data/zwift-mcp.sqlite`.
 The container runs as the `node` user. If you use a bind mount, give that user
 write access to the data directory. Take a consistent SQLite backup that
 accounts for the write-ahead log (WAL) and protect it as health data.
+For coordinated backup, restore, key retention, and recovery verification, use
+the [MetricCore rollout and recovery guide](https://github.com/thomeudt/metriccore/blob/main/docs/identity-and-integrations-rollout.md#backups-and-wal-safe-restore-point).
+`npm test -- test/backupRestore.test.ts` exercises a synthetic isolated WAL
+snapshot and encrypted-record restore, not a production backup.
 
 Run one instance behind a TLS reverse proxy. Forward **all paths**, including
 `/.well-known/`, `/register`, `/authorize`, `/oauth/callback`,
