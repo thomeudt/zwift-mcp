@@ -163,15 +163,25 @@ export class MetricCore {
       throw new PublicError('The source daily plan no longer exists. Read it again before moving.');
     if (res.status === 404 && path.startsWith('daily-plans'))
       throw new PublicError('Daily plans require the updated MetricCore backend.');
-    if (res.status === 400 && method === 'PUT' && path.startsWith('daily-plans/')) {
+    if (
+      res.status === 400 &&
+      ((method === 'PUT' && path.startsWith('daily-plans/')) ||
+        (method === 'PATCH' && path.startsWith('actuals/by-date/')))
+    ) {
       const error = object.safeParse(await res.json().catch(() => undefined));
       if (
         error.success &&
-        error.data.error ===
-          'Each gym.targets entry must describe one set type. Split top and backoff sets or different set schemes into separate entries.'
+        typeof error.data.error === 'string' &&
+        (error.data.error ===
+          'Each gym.targets entry must describe one set type. Split top and backoff sets or different set schemes into separate entries.' ||
+          /^Invalid value at [A-Za-z0-9._[\]]{1,100}$/.test(error.data.error))
       )
         throw new PublicError(error.data.error);
-      throw new PublicError('Invalid daily plan. Check its fields and date.');
+      throw new PublicError(
+        path.startsWith('daily-plans/')
+          ? 'Invalid daily plan. Check its fields and date.'
+          : 'Invalid training update. Check its fields.',
+      );
     }
     if (!res.ok) throw new PublicError('MetricCore request failed (HTTP ' + res.status + ').');
     return object.parse(await res.json());
