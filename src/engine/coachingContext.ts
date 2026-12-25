@@ -288,18 +288,18 @@ export async function getCoachingContext(
     readiness: core.value.readiness,
     cycling: {
       reference_ftp:
-        profile?.ftp !== null && profile?.ftp !== undefined
+        planner.reference_ftp !== null
           ? {
-              value: profile.ftp,
-              source: 'intervals_profile',
-              source_updated_at: null,
+              value: planner.reference_ftp,
+              source: 'metriccore_planner',
+              source_updated_at: planner.updated_at,
               fetched_at: now.toISOString(),
             }
-          : planner.reference_ftp !== null
+          : profile?.ftp !== null && profile?.ftp !== undefined
             ? {
-                value: planner.reference_ftp,
-                source: 'metriccore_planner',
-                source_updated_at: planner.updated_at,
+                value: profile.ftp,
+                source: 'intervals_profile',
+                source_updated_at: null,
                 fetched_at: now.toISOString(),
               }
             : null,
