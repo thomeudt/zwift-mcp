@@ -385,6 +385,20 @@ export class MetricCore {
   async day(date: string) {
     return (await this.list({ from: date, to: date, limit: 30 }))[0];
   }
+  async actualsInRange(from: string, to: string) {
+    const items: Row[] = [];
+    let offset = 0;
+    for (;;) {
+      const query = new URLSearchParams({ from, to, limit: '100', offset: String(offset) });
+      const result = page.parse(await this.call('actuals?' + query));
+      items.push(...result.items);
+      if (!result.pagination.hasMore) return items;
+      const next = result.pagination.nextOffset;
+      if (next === null || next <= offset || items.length >= 1000)
+        throw new PublicError('Cannot safely read all training records in the comparison period.');
+      offset = next;
+    }
+  }
   async write(date: string, patch: z.infer<typeof changes>, append = false) {
     const row = await this.day(date);
     const old = row?.data ?? { date };
