@@ -77,12 +77,42 @@ it('uses separate v2 sessions with revisions, explicit links and retry-safe impo
     async () => 'upstream-access',
     true,
   );
-  expect((await experimental.sessionCapabilities()).import_idempotency).toBe(true);
+  const capabilities = await experimental.sessionCapabilities();
+  expect(capabilities).toMatchObject({
+    import_idempotency: true,
+  });
+  expect(capabilities).not.toHaveProperty('cutover_date');
+  expect(capabilities).not.toHaveProperty('default_format');
   expect(await experimental.sessionDay('plans', date)).toEqual({ day: plan, revision: 3 });
   expect(await experimental.saveSessionDay('plans', plan, 3)).toEqual({ day: plan, revision: 4 });
   expect((await experimental.importSession(date, session)).imported).toBe(true);
   expect((await experimental.importSession(date, session)).imported).toBe(false);
   await expect(metric.sessionDay('actuals', date)).rejects.toThrow('legacy data exists');
+  scope.done();
+});
+
+it('preserves an omitted cutover separately from an explicit null boundary', async () => {
+  const scope = api()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      default_format: 'v1',
+    })
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      cutover_date: null,
+      default_format: 'v1',
+    });
+  const missingBoundary = await metric.sessionCapabilities();
+  expect(missingBoundary.default_format).toBe('v1');
+  expect(missingBoundary).not.toHaveProperty('cutover_date');
+
+  const explicitNoBoundary = await metric.sessionCapabilities();
+  expect(explicitNoBoundary.cutover_date).toBeNull();
+  expect(explicitNoBoundary.default_format).toBe('v1');
   scope.done();
 });
 
@@ -393,6 +423,22 @@ it('distinguishes a v2 upgrade requirement from an ordinary v1 conflict', async 
   await expect(metric.getPlan(date)).rejects.toThrow('Use the versioned session tools');
   await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow(
     'Use the versioned session tools',
+  );
+  scope.done();
+});
+
+it('reports required v1/v2 formats before the generic actuals conflict', async () => {
+  const scope = actualsReady(2)
+    .patch('/api/actuals/by-date/' + date)
+    .reply(409, { error: 'Format changed', code: 'SESSION_V2_REQUIRED' })
+    .patch('/api/actuals/by-date/' + date)
+    .reply(409, { error: 'Format changed', code: 'SESSION_V1_REQUIRED' });
+
+  await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow(
+    'requires a v2 training session for this date',
+  );
+  await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow(
+    'requires a legacy v1 training day for this date',
   );
   scope.done();
 });

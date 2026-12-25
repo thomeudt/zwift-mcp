@@ -353,6 +353,36 @@ it.each(['DCR', 'CIMD'])(
         .reply(200, {
           versions: ['DAY_PLAN v2'],
           import_idempotency: true,
+          cutover_date: null,
+          default_format: 'v2',
+        })
+        .get('/api/v2/sessions/timeline')
+        .query({
+          kind: 'plan',
+          from: '2026-03-15',
+          to: '2026-03-15',
+          limit: '2',
+          offset: '0',
+        })
+        .reply(200, {
+          kind: 'plan',
+          items: [
+            {
+              source: 'v2',
+              date: '2026-03-15',
+              legacy_id: null,
+              revision: 1,
+              data: v2Plan,
+            },
+          ],
+          pagination: { limit: 2, offset: 0, total: 1, hasMore: false, nextOffset: null },
+        })
+        .get('/api/v2/sessions/capabilities')
+        .reply(200, {
+          versions: ['DAY_PLAN v2'],
+          import_idempotency: true,
+          cutover_date: null,
+          default_format: 'v2',
           write_access: 'approved',
           write_operations: { plan: 'approved' },
         })
@@ -514,6 +544,34 @@ it.each(['DCR', 'CIMD'])(
       const rejectedPlan = nock(config.METRICCORE_BASE_URL, {
         reqheaders: { authorization: 'Bearer ' + upstreamAccess },
       })
+        .get('/api/v2/sessions/capabilities')
+        .reply(200, {
+          versions: ['DAY_PLAN v2'],
+          import_idempotency: true,
+          cutover_date: null,
+          default_format: 'v1',
+        })
+        .get('/api/v2/sessions/timeline')
+        .query({
+          kind: 'plan',
+          from: plan.date,
+          to: plan.date,
+          limit: '2',
+          offset: '0',
+        })
+        .reply(200, {
+          kind: 'plan',
+          items: [
+            {
+              source: 'legacy',
+              date: plan.date,
+              legacy_id: null,
+              revision: 5,
+              data: plan,
+            },
+          ],
+          pagination: { limit: 2, offset: 0, total: 1, hasMore: false, nextOffset: null },
+        })
         .put('/api/daily-plans/' + plan.date)
         .reply(400, { error: rule });
       const missingRevision = await client.callTool({
@@ -536,13 +594,42 @@ it.each(['DCR', 'CIMD'])(
       const targetPlan = dailyPlan.parse(plan);
       targetPlan.gym.targets[0]!.load = '75 kg';
       const targetWrite = nock(config.METRICCORE_BASE_URL, {
-        reqheaders: { authorization: 'Bearer ' + upstreamAccess, 'if-match': '5' },
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
       })
+        .get('/api/v2/sessions/capabilities')
+        .reply(200, {
+          versions: ['DAY_PLAN v2'],
+          import_idempotency: true,
+          cutover_date: null,
+          default_format: 'v1',
+        })
+        .get('/api/v2/sessions/timeline')
+        .query({
+          kind: 'plan',
+          from: plan.date,
+          to: plan.date,
+          limit: '2',
+          offset: '0',
+        })
+        .reply(200, {
+          kind: 'plan',
+          items: [
+            {
+              source: 'legacy',
+              date: plan.date,
+              legacy_id: null,
+              revision: 5,
+              data: plan,
+            },
+          ],
+          pagination: { limit: 2, offset: 0, total: 1, hasMore: false, nextOffset: null },
+        })
         .put(
           '/api/daily-plans/' + plan.date,
           (body: unknown) =>
             JSON.stringify(body) === JSON.stringify({ plan: targetPlan, targetOperations }),
         )
+        .matchHeader('if-match', '5')
         .reply(200, { plan: targetPlan, revision: 6 });
       const targetResult = await client.callTool({
         name: 'save_daily_plan',
@@ -558,6 +645,49 @@ it.each(['DCR', 'CIMD'])(
       const dailyCalls = nock(config.METRICCORE_BASE_URL, {
         reqheaders: { authorization: 'Bearer ' + upstreamAccess },
       })
+        .get('/api/v2/sessions/capabilities')
+        .times(3)
+        .reply(200, {
+          versions: ['DAY_PLAN v2'],
+          import_idempotency: true,
+          cutover_date: null,
+          default_format: 'v1',
+        })
+        .get('/api/v2/sessions/timeline')
+        .query({
+          kind: 'plan',
+          from: plan.date,
+          to: plan.date,
+          limit: '2',
+          offset: '0',
+        })
+        .times(2)
+        .reply(200, {
+          kind: 'plan',
+          items: [
+            {
+              source: 'legacy',
+              date: plan.date,
+              legacy_id: null,
+              revision: 6,
+              data: plan,
+            },
+          ],
+          pagination: { limit: 2, offset: 0, total: 1, hasMore: false, nextOffset: null },
+        })
+        .get('/api/v2/sessions/timeline')
+        .query({
+          kind: 'plan',
+          from: newDate,
+          to: newDate,
+          limit: '2',
+          offset: '0',
+        })
+        .reply(200, {
+          kind: 'plan',
+          items: [],
+          pagination: { limit: 2, offset: 0, total: 0, hasMore: false, nextOffset: null },
+        })
         .get('/api/daily-plans/' + plan.date)
         .reply(200, { plan, revision: 5 })
         .get('/api/daily-plans/' + destination)

@@ -24,7 +24,29 @@ import { serialize, type Context } from './context.js';
 const date = z.iso.date();
 const range = { from: date, to: date };
 const id = z.union([identifier, z.int().positive()]);
+const sessionCutoverGuidance =
+  'Call session_capabilities_v2 before date-specific writes. Both cutover_date and default_format must be present; an explicitly null cutover_date means no boundary, but an omitted field is unavailable and requires fail-closed behavior for new days and provider writes. When default_format is v1, cutover_date is the inclusive first v2 training date. For an existing day, read get_session_timeline_v2 and preserve its source/version even if it differs from the cutover or default. For new days, default_format v2 always selects v2 regardless of cutover_date; default_format v1 selects v1 before cutover_date and v2 on or after it (or v1 for every date when cutover_date is explicitly null). Never convert formats.';
 type Result = Record<string, unknown>;
+type SessionFormat = 'v1' | 'v2';
+function completeSessionPolicy(
+  capabilities: Awaited<ReturnType<Context['metric']['sessionCapabilities']>>,
+) {
+  return (
+    capabilities.cutover_date !== undefined &&
+    (capabilities.default_format === 'v1' || capabilities.default_format === 'v2')
+  );
+}
+function newSessionFormat(
+  date: string,
+  capabilities: Awaited<ReturnType<Context['metric']['sessionCapabilities']>>,
+): SessionFormat {
+  if (!completeSessionPolicy(capabilities))
+    throw new PublicError(
+      'The server training-day policy is incomplete. Both cutover_date and default_format are required for a new day.',
+    );
+  if (capabilities.default_format === 'v2') return 'v2';
+  return capabilities.cutover_date && date >= capabilities.cutover_date ? 'v2' : 'v1';
+}
 function summary(name: string, result: Result) {
   const count = Array.isArray(result.items) ? result.items.length + ' items.' : '';
   const fields = [
@@ -51,14 +73,66 @@ function summary(name: string, result: Result) {
     'ftp_target',
     'failed',
     'skipped',
+    'cutover_date',
+    'default_format',
   ];
   const values = fields
-    .filter((k) => result[k] !== undefined && (result[k] !== null || k === 'IF' || k === 'TSS'))
+    .filter(
+      (k) =>
+        result[k] !== undefined &&
+        (result[k] !== null ||
+          k === 'IF' ||
+          k === 'TSS' ||
+          k === 'cutover_date' ||
+          k === 'default_format'),
+    )
     .map((k) => k + '=' + JSON.stringify(result[k]))
     .join(' ');
   return [name, count, values || (!count ? 'Completed.' : '')].filter(Boolean).join(' ');
 }
 export function tools(server: McpServer, { api, metric, planner, today, c, sub }: Context) {
+  async function sessionFormat(
+    kind: 'plan' | 'actual',
+    date: string,
+    requireCompletePolicy = false,
+  ): Promise<SessionFormat> {
+    const capabilities = await metric.sessionCapabilities();
+    if (requireCompletePolicy && !completeSessionPolicy(capabilities))
+      throw new PublicError(
+        'The server training-day policy is incomplete. Both cutover_date and default_format are required before a provider write.',
+      );
+    const timeline = await metric.sessionTimeline(kind, date, date, 2, 0);
+    if (
+      timeline.pagination.total !== timeline.items.length ||
+      timeline.pagination.hasMore ||
+      timeline.items.length > 1
+    )
+      throw new PublicError('The training-day format is ambiguous; no write was attempted.');
+    const existing = timeline.items[0];
+    if (existing && existing.date !== date)
+      throw new PublicError('The training-day format did not match the requested date.');
+    if (existing?.source === 'legacy') {
+      if (kind === 'plan') {
+        const plan = dailyPlan.safeParse(existing.data);
+        if (!plan.success || plan.data.date !== date)
+          throw new PublicError('The existing legacy plan format could not be verified.');
+      }
+      return 'v1';
+    }
+    if (existing?.source === 'v2') return 'v2';
+    return newSessionFormat(date, capabilities);
+  }
+  async function requireSessionFormat(
+    kind: 'plan' | 'actual',
+    date: string,
+    expected: SessionFormat,
+  ) {
+    const actual = await sessionFormat(kind, date);
+    if (actual !== expected)
+      throw new PublicError(
+        `The server policy requires a ${actual} ${kind} for this date; no ${expected} write was attempted.`,
+      );
+  }
   function add<S extends z.ZodRawShape>(
     name: string,
     description: string,
@@ -193,7 +267,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'workout_schedule',
-    'Schedule a saved or inline workout on Intervals or prepare a local ZWO download. Supply exactly one of workout_id and workout. Estimated IF and TSS use working FTP when rescaling and are null for free riding or durations under 30 seconds. Reusing the same workout and date updates its Intervals event and can overwrite manual edits.',
+    'Schedule a saved or inline workout on Intervals or prepare a local ZWO download. Supply exactly one of workout_id and workout. Use target=intervals only after explicit user approval; target=local prepares a download without changing the provider. Estimated IF and TSS use working FTP when rescaling and are null for free riding or durations under 30 seconds. Reusing the same workout and date updates its Intervals event and can overwrite manual edits. This does not create a MetricCore day plan. Before any Intervals write, both cutover_date and default_format must be present; explicit cutover_date=null means no boundary, but an omitted field blocks the write. Read get_session_timeline_v2: an existing v1 plan remains on the v1 workout path even after cutover, while an existing v2 plan must use its linked session and preview_session_workout_v2/sync_session_workout_v2 after approval. For a new day, default_format v2 always uses v2; default_format v1 uses v1 before cutover and v2 on/after. never use this tool as a substitute for a v2 plan.',
     {
       workout_id: identifier.optional(),
       workout: workout.optional(),
@@ -204,6 +278,13 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     async (x) => {
       if (!!x.workout === !!x.workout_id)
         throw new PublicError('Supply exactly one workout or workout_id.');
+      if (x.target === 'intervals') {
+        const format = await sessionFormat('plan', x.date, true);
+        if (format === 'v2')
+          throw new PublicError(
+            'This date requires the v2 format. Do not schedule through workout_schedule; use the v2 plan and its linked session with preview_session_workout_v2/sync_session_workout_v2 only after explicit approval. No Intervals workout was scheduled.',
+          );
+      }
       const original = x.workout ?? (await planner.read(x.workout_id!)).original;
       return planner.schedule(original, x.date, x.target, x.rescale);
     },
@@ -331,7 +412,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'session_capabilities_v2',
-    'Check whether MetricCore supports explicitly versioned sessions before using v2 tools. This does not convert legacy data.',
+    `Check the authoritative date boundary and whether MetricCore supports explicitly versioned sessions before date-specific writes. ${sessionCutoverGuidance} This does not convert legacy data.`,
     {},
     () => metric.sessionCapabilities(),
   );
@@ -355,13 +436,13 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'get_plan_v2',
-    'Read a DAY_PLAN v2 and its revision. Legacy days return a conflict and must not be converted automatically.',
+    `Read a DAY_PLAN v2 and its revision. Legacy days return a conflict and must not be converted automatically. ${sessionCutoverGuidance}`,
     { date: date.default(today) },
     ({ date }) => metric.sessionDay('plans', date),
   );
   add(
     'propose_plan_v2',
-    'Show the complete DAY_PLAN v2 proposal and current plan for explicit user approval without saving. Read get_plan_v2 first and pass its revision. Saving the proposal changes only the local plan, not actuals or external workouts. If the card is unavailable, show the full proposal and obtain consent before save_plan_v2.',
+    `Show the complete DAY_PLAN v2 proposal and current plan for explicit user approval without saving. Read get_plan_v2 first and pass its revision. Saving the proposal changes only the local plan, not actuals or external workouts. If the card is unavailable, show the full proposal and obtain consent before save_plan_v2. ${sessionCutoverGuidance}`,
     { plan: planV2, revision: z.int().nonnegative(), reason: z.string().trim().min(1).max(1000) },
     async ({ plan, revision, reason }) => {
       const current = await metric.sessionDay('plans', plan.date);
@@ -376,34 +457,43 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_plan_v2',
-    'Replace a DAY_PLAN v2 only after showing the complete proposal and receiving explicit user approval. Read the day first and use its revision. On conflict reread; never automatically overwrite. This does not schedule or modify workouts.',
+    `Replace a DAY_PLAN v2 only after showing the complete proposal and receiving explicit user approval. Read the day first and use its revision. On conflict reread; never automatically overwrite. This does not schedule or modify workouts. Preserve an existing v2 day regardless of date. For new days, use v2 when default_format is v2, or when default_format is v1 and the date is on or after cutover_date. Do not convert a legacy day. ${sessionCutoverGuidance}`,
     { plan: planV2, revision: z.int().nonnegative() },
-    ({ plan, revision }) => metric.saveSessionDay('plans', plan, revision),
+    async ({ plan, revision }) => {
+      await requireSessionFormat('plan', plan.date, 'v2');
+      return metric.saveSessionDay('plans', plan, revision);
+    },
     'write',
   );
   add(
     'get_actuals_v2',
-    'Read DAILY_ACTUALS v2 and its revision. Planned and actual sessions remain separate. Legacy days require explicit conversion.',
+    `Read DAILY_ACTUALS v2 and its revision. Planned and actual sessions remain separate. Legacy days must not be converted automatically. ${sessionCutoverGuidance}`,
     { date: date.default(today) },
     ({ date }) => metric.sessionDay('actuals', date),
   );
   add(
     'save_actuals_v2',
-    'Replace DAILY_ACTUALS v2 only after explicit user approval. Read first and provide its revision; preserve all existing information and use explicit planned-session links only. Never infer unknown measurements.',
+    `Replace DAILY_ACTUALS v2 only after explicit user approval. Read first and provide its revision; preserve all existing information and use explicit planned-session links only. Never infer unknown measurements. Preserve an existing v2 day regardless of date. For new days, use v2 when default_format is v2, or when default_format is v1 and the date is on or after cutover_date. Do not convert a legacy day. ${sessionCutoverGuidance}`,
     { actuals: actualsV2, revision: z.int().nonnegative() },
-    ({ actuals, revision }) => metric.saveSessionDay('actuals', actuals, revision),
+    async ({ actuals, revision }) => {
+      await requireSessionFormat('actual', actuals.date, 'v2');
+      return metric.saveSessionDay('actuals', actuals, revision);
+    },
     'write',
   );
   add(
     'import_activity_v2',
     'Import the explicitly identified provider activity after user approval. Provide the connected account and external activity ID. Identical retries return the existing result; conflicting retries fail. Never infer a planned-session link.',
     { date, session: actualSessionV2 },
-    ({ date, session }) => metric.importSession(date, session),
+    async ({ date, session }) => {
+      await requireSessionFormat('actual', date, 'v2');
+      return metric.importSession(date, session);
+    },
     'write',
   );
   add(
     'set_workout_link_v2',
-    'After explicit user approval, attach or detach an owned workout and optional scheduled Intervals event from one planned session. Read the plan and revision first. This changes only the link, never an external event.',
+    `After explicit user approval, attach or detach an owned workout and optional scheduled Intervals event from one planned session. Read the plan and revision first. This changes only the link, never an external event. Use for an existing v2 day regardless of date, or a new day when default_format is v2 or when default_format is v1 and the date is on or after cutover_date. ${sessionCutoverGuidance}`,
     { date, session_id: sessionIdV2, link: workoutLinkV2.nullable(), revision: z.int().positive() },
     ({ date, session_id, link, revision }) =>
       metric.setSessionWorkoutLink(date, session_id, link, revision),
@@ -423,7 +513,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'sync_session_workout_v2',
-    'Only after preview_session_workout_v2 and explicit user approval, upload or update that local session workout using the reviewed revision, account and workout type. This writes to Intervals and can overwrite manual edits. On any uncertain result inspect status; never automatically retry.',
+    `Only after preview_session_workout_v2 and explicit user approval, upload or update that local session workout using the reviewed revision, account and workout type. This writes to Intervals and can overwrite manual edits. On any uncertain result inspect status; never automatically retry. Use for an existing v2 day regardless of date, or a new day when default_format is v2 or when default_format is v1 and the date is on or after cutover_date. ${sessionCutoverGuidance}`,
     {
       date,
       session_id: sessionIdV2,
@@ -440,20 +530,26 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
         .describe('Operation ID and state from the preview, or null when no operation exists.'),
       confirmed: z.literal(true),
     },
-    ({ date, session_id, revision, athlete_id, workout_type, reviewed_operation }) =>
-      metric.syncSessionWorkout(
+    async ({ date, session_id, revision, athlete_id, workout_type, reviewed_operation }) => {
+      const format = await sessionFormat('plan', date, true);
+      if (format !== 'v2')
+        throw new PublicError(
+          'The existing training day is not v2. No Intervals workout was synchronized.',
+        );
+      return metric.syncSessionWorkout(
         date,
         session_id,
         revision,
         athlete_id,
         workout_type,
         reviewed_operation,
-      ),
+      );
+    },
     'write',
   );
   add(
     'delete_session_workout_v2',
-    'Only after previewing and explicitly approving the exact account, UID and event ID, delete the linked Intervals event. The local workout remains. An uncertain result requires inspection; never automatically retry.',
+    `Only after previewing and explicitly approving the exact account, UID and event ID, delete the linked Intervals event. The local workout remains. An uncertain result requires inspection; never automatically retry. ${sessionCutoverGuidance}`,
     {
       date,
       session_id: sessionIdV2,
@@ -471,8 +567,13 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
         .describe('Operation ID and state from the preview, or null when no operation exists.'),
       confirmed: z.literal(true),
     },
-    ({ date, session_id, revision, athlete_id, uid, event_id, reviewed_operation }) =>
-      metric.deleteSessionWorkout(
+    async ({ date, session_id, revision, athlete_id, uid, event_id, reviewed_operation }) => {
+      const format = await sessionFormat('plan', date, true);
+      if (format !== 'v2')
+        throw new PublicError(
+          'The existing training day is not v2. No Intervals workout was deleted.',
+        );
+      return metric.deleteSessionWorkout(
         date,
         session_id,
         revision,
@@ -480,7 +581,8 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
         uid,
         event_id,
         reviewed_operation,
-      ),
+      );
+    },
     'delete',
   );
   add(
@@ -551,7 +653,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'propose_daily_plan',
-    'Propose a complete DAY_PLAN v1 for user review without saving. First read get_daily_plan and provide its revision (0 if absent). Preserve historical unknown fields; for target edits provide ordered targetOperations against that revision. Removing a target also deletes its unknown fields and requires explicit approval. The user can approve and save in the card. If the card is unavailable, show the proposal and ask for explicit consent before save_daily_plan. Do not call save_daily_plan again if the card already saved.',
+    `Propose a complete DAY_PLAN v1 for user review without saving. First read get_daily_plan and provide its revision (0 if absent). Preserve historical unknown fields; for target edits provide ordered targetOperations against that revision. Removing a target also deletes its unknown fields and requires explicit approval. The user can approve and save in the card. If the card is unavailable, show the proposal and ask for explicit consent before save_daily_plan. Do not call save_daily_plan again if the card already saved. Preserve an existing v1 plan even after cutover; for a new day, use v1 only when default_format is v1 and there is no cutover or the date is before it. ${sessionCutoverGuidance}`,
     {
       plan: dailyPlan,
       targetOperations: planTargetOperations
@@ -577,7 +679,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_daily_plan',
-    'First use propose_daily_plan for user review. Call this tool only after explicit user consent, and never call it again if the card already saved. Read get_daily_plan first, then save the complete DAY_PLAN v1 with its revision and any reviewed targetOperations. Never replay target operations on a different revision. For a new date use revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each new gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts.',
+    `First use propose_daily_plan for user review. Call this tool only after explicit user consent, and never call it again if the card already saved. Read get_daily_plan first, then save the complete DAY_PLAN v1 with its revision and any reviewed targetOperations. Never replay target operations on a different revision. For a new date use revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each new gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts. Preserve an existing v1 plan even after cutover; for a new day, use v1 only when default_format is v1 and there is no cutover or the date is before it. If policy selects v2, use save_plan_v2 instead. ${sessionCutoverGuidance}`,
     {
       plan: dailyPlan,
       targetOperations: planTargetOperations
@@ -595,12 +697,15 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
           'Required revision returned by get_daily_plan; 0 explicitly means no plan exists.',
         ),
     },
-    ({ plan, revision, targetOperations }) => metric.savePlan(plan, revision, targetOperations),
+    async ({ plan, revision, targetOperations }) => {
+      await requireSessionFormat('plan', plan.date, 'v1');
+      return metric.savePlan(plan, revision, targetOperations);
+    },
     'write',
   );
   add(
     'get_daily_plan',
-    'Read a saved MetricCore plan and its separate revision. If plan is null, revision 0 means no plan exists. Read before editing or saving; pass this revision to save_daily_plan.',
+    `Read a saved MetricCore DAY_PLAN v1 and its separate revision. If plan is null, revision 0 means no plan exists. Read before editing or saving; pass this revision to save_daily_plan. ${sessionCutoverGuidance}`,
     { date: date.default(today) },
     ({ date }) => metric.getPlan(date),
   );
@@ -648,7 +753,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'log_write',
-    'Merge reported actuals into a training day. First use log_get and supply its revision; 0 means no entry exists. On conflict read again and review changes. Send only fields that should change. Gym sets cannot be replaced here; use gym_append_sets for additional sets. Optionally import a cycling activity.',
+    `Merge reported actuals into a legacy training day. First use log_get and supply its revision; 0 means no entry exists. On conflict read again and review changes. Send only fields that should change. Gym sets cannot be replaced here; use gym_append_sets for additional sets. Optionally import a cycling activity. Preserve existing legacy actuals regardless of date. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; use save_actuals_v2 when default_format is v2 or when default_format is v1 and the date is on/after cutover. ${sessionCutoverGuidance}`,
     {
       date,
       revision: actualRevision,
@@ -658,6 +763,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
     async (x) => {
       if (!x.ride_from_activity_id && !Object.keys(x.changes).length)
         throw new PublicError('Provide changes or an activity.');
+      await requireSessionFormat('actual', x.date, 'v1');
       const patch = x.ride_from_activity_id
         ? {
             ...x.changes,
@@ -685,7 +791,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'gym_append_sets',
-    'Append new strength training sets. First use log_get and supply its revision. On conflict or an uncertain result, read and review the day before any retry; do not append blindly.',
+    `Append new strength training sets to a legacy training day. First use log_get and supply its revision. On conflict or an uncertain result, read and review the day before any retry; do not append blindly. Preserve existing legacy actuals regardless of date. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; otherwise use save_actuals_v2. ${sessionCutoverGuidance}`,
     {
       date: date.default(today),
       revision: actualRevision,
@@ -693,7 +799,10 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
       session_type: z.string().optional(),
       done: z.boolean().default(true),
     },
-    ({ date, revision, ...gym }) => metric.write(date, { gym }, revision, true),
+    async ({ date, revision, ...gym }) => {
+      await requireSessionFormat('actual', date, 'v1');
+      return metric.write(date, { gym }, revision, true);
+    },
     'append',
   );
   add(
