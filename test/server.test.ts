@@ -242,7 +242,7 @@ it.each(['DCR', 'CIMD'])(
           },
         },
       });
-      expect(tools).toHaveLength(29);
+      expect(tools).toHaveLength(30);
       for (const name of [
         'start_planning_interview',
         'get_masterplan',
@@ -255,6 +255,22 @@ it.each(['DCR', 'CIMD'])(
           idempotentHint: true,
         });
       expect(tools.find((t) => t.name === 'athlete_profile')?.annotations?.readOnlyHint).toBe(true);
+      expect(tools.find((t) => t.name === 'get_coaching_context')?.annotations).toMatchObject({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      });
+      expect(tools.find((t) => t.name === 'get_coaching_context')?.outputSchema?.required).toEqual(
+        expect.arrayContaining([
+          'schema_version',
+          'strategy',
+          'readiness',
+          'cycling',
+          'strength',
+          'planning',
+          'data_quality',
+        ]),
+      );
       expect(tools.find((t) => t.name === 'workout_schedule')?.annotations).toMatchObject({
         readOnlyHint: false,
         destructiveHint: true,
@@ -305,6 +321,62 @@ it.each(['DCR', 'CIMD'])(
       expect(profile.structuredContent).toMatchObject({ ftp: 250, working_ftp: 260 });
       expect(JSON.stringify(profile.structuredContent)).not.toContain('private-athlete-id');
       metricCore.done();
+
+      const stateBefore = db.db.prepare('SELECT * FROM records ORDER BY namespace,id').all();
+      const coachingReads = nock(config.METRICCORE_BASE_URL, {
+        reqheaders: { authorization: 'Bearer ' + upstreamAccess },
+        badheaders: ['x-user-id', 'x-userid'],
+      })
+        .get('/api/training/coaching-context')
+        .query({
+          date: '2026-03-15',
+          history_days: '28',
+          planning_days: '7',
+          timezone: 'Europe/Berlin',
+        })
+        .reply(200, {
+          as_of: '2026-03-15',
+          history: { from: '2026-02-16', to: '2026-03-15' },
+          planning_horizon: { from: '2026-03-15', to: '2026-03-21' },
+          strategy: {
+            plan_id: null,
+            revision: null,
+            targets: { ftp_w: null, weight_kg: null, body_comp: null },
+          },
+          readiness: {},
+          strength: { recent_sessions: [], weekly: [] },
+          cycling: {
+            planner_ftp: { reference_ftp: null, working_ftp: null, updated_at: null },
+            manual_observations: [],
+          },
+          planning: { today: null, upcoming: [], recent_comparison: [], missing_dates: [] },
+          data_quality: { duplicate_dates: [], invalid_records: [], limitations: [] },
+        })
+        .get('/api/integrations/intervals/config')
+        .times(4)
+        .reply(200, { connected: false });
+      const coaching = await client.callTool({
+        name: 'get_coaching_context',
+        arguments: { date: '2026-03-15', timezone: 'Europe/Berlin' },
+      });
+      expect(coaching.isError).not.toBe(true);
+      expect(coaching.structuredContent).toMatchObject({
+        schema_version: '1.0',
+        reference: { date: '2026-03-15', timezone: 'Europe/Berlin' },
+        data_quality: { unavailable_sources: expect.any(Array) },
+      });
+      expect(coaching.content).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'text',
+            text: expect.stringContaining('"schema_version":"1.0"'),
+          }),
+        ]),
+      );
+      expect(db.db.prepare('SELECT * FROM records ORDER BY namespace,id').all()).toEqual(
+        stateBefore,
+      );
+      coachingReads.done();
 
       const workoutSave = nock(config.METRICCORE_BASE_URL, {
         reqheaders: { authorization: 'Bearer ' + upstreamAccess },
@@ -521,7 +593,7 @@ it.each(['DCR', 'CIMD'])(
             'Connector handshake',
           ],
           [
-            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 29 },
+            { stage: 'tools/list', status: 200, hasAuthorization: true, toolCount: 30 },
             'Connector handshake',
           ],
           [{ stage: 'mcp', status: 401, hasAuthorization: false }, 'Connector handshake'],

@@ -193,6 +193,7 @@ provider revokes authorization.
   Check with `gym_get` before retrying an append.
 - “Import my latest Zwift ride into today's training record and show the changes.”
 - “Compare my dashboard FTP target with my working FTP.”
+- “Summarize my coaching context for this morning and flag what is missing.”
 
 | Area             | Tools                                                                                                                                              |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -203,6 +204,15 @@ provider revokes authorization.
 | Daily planning   | `start_planning_interview`, `propose_daily_plan`, `save_daily_plan`, `get_daily_plan`, `list_daily_plans`, `move_daily_plan`, `compare_daily_plan` |
 | Training records | `log_list`, `log_write`, `gym_get`, `gym_append_sets`                                                                                              |
 | MetricCore       | `weight_series`, `nutrition_summary`, `body_measurements`, `coach_dashboard`                                                                       |
+| Coaching context | `get_coaching_context`                                                                                                                             |
+
+Use `get_coaching_context` for a morning check-in, daily planning, or weekly
+review. It accepts an optional `date` and IANA `timezone`, plus `history_days`
+(default 28, maximum 90) and `planning_days` (default 7, maximum 14). It
+reports unavailable sources and does not write training or plan data. For
+historical reference dates it excludes MetricCore actuals and measurements
+whose recording times cannot be reconstructed; see
+[definitions and limitations](ASSUMPTIONS.md#coaching-context).
 
 `workout_build` accepts `name`, `steps`, and an optional `description`. A 10-minute
 step at 70% of FTP and 90 rpm looks like

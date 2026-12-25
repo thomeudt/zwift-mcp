@@ -13,6 +13,8 @@ Intervals.icu, and work with plans and training records in
 - Discuss and save daily plans, then compare them with recorded training.
 - Read activities and training load, or log gym sets and other actuals.
 - Review a masterplan and make approved changes.
+- Get a read-only coaching overview of strategy, readiness, recent training,
+  plans, and missing data with `get_coaching_context`.
 
 For example: “Build a 60-minute Zone 2 workout, show me the estimate, and
 schedule it for tomorrow after I confirm.”
@@ -21,6 +23,12 @@ Saving a daily plan, recording actuals, and scheduling a workout are separate
 operations; one succeeding does not imply the others succeeded. Check the
 calendar before retrying an uncertain upload, and check the training record
 before retrying an uncertain set append.
+
+The coaching overview combines MetricCore with available Intervals.icu data.
+It reports partial failures and does not prescribe or modify training. For
+historical reference dates, MetricCore actuals and measurements are excluded
+because their recording times cannot be reliably reconstructed. See
+[assumptions and limitations](docs/ASSUMPTIONS.md#coaching-context).
 
 ## How it fits together
 

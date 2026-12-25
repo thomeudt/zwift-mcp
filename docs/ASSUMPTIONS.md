@@ -1,132 +1,168 @@
-# Annahmen und Grenzen
+# Assumptions and limitations
 
-## Betrieb und Authentifizierung
+## Operation and authentication
 
-- Eine Instanz mit SQLite und einem vorgeschalteten vertrauenswürdigen Proxy.
-  Der MCP-Transport ist zustandslos. OAuth-Codes, Registrierungen und
-  verschlüsselte OIDC-Refresh-Tokens bleiben in SQLite. OIDC-Access-Tokens liegen
-  nur bis zum Ablauf im Prozessspeicher. ID-Tokens werden ausschließlich zur
-  Identitätsprüfung genutzt und nie an MetricCore als API-Bearer gesendet.
-- Nutzer werden beim MCP anhand des OIDC-Ausstellers und Subjects getrennt.
-  MetricCore erhält den nutzerdelegierten Access-Token für seine registrierte
-  Resource-URI und muss (iss, sub), Audience, Ablaufzeit und Scopes selbst
-  validieren sowie den signierten Gruppen-Claim gegen seine Invite-Allowlist
-  prüfen. MCP verwendet in OIDC-Mode keine E-Mail-Allowlist; E-Mail ist optional
-  und dient nicht zur Autorisierung. MCP sendet keine User-ID-Header.
-- MetricCore ist System of Record für Intervals-Verbindung, Planner-FTP,
-  Workout-Dokumente und Schedule-Metadaten. Intervals-Schlüssel verbleiben im
-  per-user Secret Store des Backends. MCP hat weder globale Intervals-Zugangsdaten
-  noch einen globalen Fallback. Bestehende Planner-Datensätze in einer älteren
-  lokalen SQLite-Datei werden nicht importiert, geändert oder gelöscht; es wurde
-  keine persistente Datenbankmigration ausgeführt.
-- Upstream-OIDC-Metadaten werden vom konfigurierten HTTPS-Issuer geladen und
-  Issuer/Endpunkte/JWKS streng validiert. Der Authorization-Code-Flow verwendet
-  PKCE S256, state, nonce, einen Secure-Browser-Cookie, ID-Token-Prüfung und
-  eine Account-Allowlist. Der Access-Token wird mit `resource` und konfigurierten
-  API-Scopes angefordert und ausschließlich an MetricCore gesendet.
-- Google bleibt vorübergehend als `AUTH_PROVIDER=google` auswählbar. Google kann
-  keinen MetricCore-Resource-Token ausstellen; MetricCore-Aufrufe werden deshalb
-  geschlossen abgewiesen. Die Aktivierung von Google erzeugt keinen unsignierten
-  oder globalen Delegations-Fallback.
-- CIMD verwendet öffentliche HTTPS-Ziele am Standardport mit Dokumentpfad, ohne
-  Weiterleitungen. Die Adressprüfung erfolgt beim Verbindungsaufbau. Der Cache gilt
-  fünf Minuten. Der Server unterstützt öffentliche Clients und statische Clients mit
-  `client_secret_post`. `/authorize` gibt den Client-State unverändert zurück.
-  MCP-interne State/Nonce-Werte und Browserbindung laufen nach zehn Minuten ab;
-  OAuth-Codes gelten 60 Sekunden. Token-Anfragen dürfen die bereits gebundene
-  Resource-URI weglassen.
+- One instance uses SQLite behind a trusted proxy. MCP transport is stateless.
+  OAuth codes, registrations, and encrypted OIDC refresh tokens remain in
+  SQLite. OIDC access tokens are cached only in memory until expiry. ID tokens
+  are used exclusively for identity verification and never sent to MetricCore
+  as API bearer tokens.
+- MCP separates users by OIDC issuer and subject. MetricCore must independently
+  validate (iss, sub), audience, expiry, and scopes for its registered resource
+  URI, and check the signed group claim against its invite allowlist. MCP does
+  not use an email allowlist in OIDC mode; email is optional and is not used for
+  authorization. MCP does not send user ID headers.
+- MetricCore is the system of record for Intervals connections, planner FTP,
+  workout documents, and schedule metadata. Intervals keys remain in the
+  backend's per-user secret store. MCP has no shared Intervals credentials or
+  global fallback. Existing planner records in an older local SQLite database
+  are not imported, modified, or deleted; no persistent migration was run.
+- Upstream OIDC metadata is loaded from the configured HTTPS issuer; issuer,
+  endpoints, and JWKS are strictly validated. The authorization-code flow uses
+  PKCE S256, state, nonce, a secure browser cookie, ID-token verification, and
+  an account allowlist. The access token is requested with `resource` and the
+  configured API scopes and sent only to MetricCore.
+- Google remains temporarily selectable via `AUTH_PROVIDER=google`. Google
+  cannot issue a MetricCore resource token, so MetricCore calls fail closed.
+  Enabling Google does not introduce an unsigned or global delegation fallback.
+- CIMD uses public HTTPS endpoints on the standard port with a document path,
+  without redirects. Addresses are checked when connecting. The cache lasts
+  five minutes. The server supports public clients and static clients using
+  `client_secret_post`. `/authorize` returns the client state unchanged.
+  MCP-internal state/nonce values and browser binding expire after ten
+  minutes; OAuth codes expire after 60 seconds. Token requests may omit the
+  already-bound resource URI.
 
-## Workouts und Fahrten
+## Workouts and rides
 
-- Profil und Zonen lesen gespeicherte FTP-Werte ohne Schreibzugriff. Fehlende
-  Werte werden nur für die Antwort aus `Ride.ftp` abgeleitet; sie können sich
-  ändern, bis ein schreibender Vorgang sie in MetricCore initialisiert. Eine
-  separate Indoor-FTP bleibt unverändert. Die Zonengrenzen gelten als Prozent
-  der Working FTP.
-- Workout-Eingaben sind Anteile der Working FTP. Bei `rescale=true` multipliziert
-  MCP sie mit `working_ftp / reference_ftp` und rundet auf drei Nachkommastellen:
-  Die ZWO-Zielwerte beziehen sich damit auf die Reference FTP in Zwift. Bei
-  `rescale=false` bleiben die Anteile unverändert; die aufrufende Person muss
-  selbst sicherstellen, dass Zielgerät und Eingabebasis zusammenpassen.
-- IF und TSS sind Schätzungen anhand der geplanten Zielwerte, keine gemessenen
-  Fahrtdaten. Rampen enthalten beide Endpunkte; bei einer Sekunde zählt der
-  Anfangswert. Über sämtliche Schritte hinweg werden sekündliche Zielwerte in
-  vollständigen gleitenden 30-Sekunden-Fenstern gemittelt. Die vierte Wurzel
-  des mittleren Wertes der vierten Potenzen dieser Mittel ergibt den geschätzten
-  IF. TSS ist `Dauer_in_Stunden * IF² * 100`. Bei Skalierung werden die
-  gerundeten ZWO-Zielwerte zur Berechnung wieder auf die Working FTP bezogen;
-  ohne Skalierung gelten die Eingabeanteile als Berechnungsbasis. Die Näherung
-  garantiert keine Übereinstimmung mit einem bestimmten Anbieter.
-- Freie Abschnitte zählen zur Dauer, ihre Leistung ist aber unbekannt. Sobald
-  ein Workout freie Abschnitte enthält oder kürzer als 30 Sekunden ist, sind
-  `IF` und `TSS` ausdrücklich `null` statt Zahlen. Das ist eine bewilligte
-  Änderung des bisherigen Ausgabeformats; Clients müssen `null` behandeln.
-- Derselbe Inhalt am selben Kalendertag erhält pro Konto dieselbe UID. Automatische
-  FTP-Neuplanung ist deaktiviert; ein erneuter Upload mit gleicher UID kann manuelle
-  Änderungen am vorhandenen Intervals-Event überschreiben.
-  Ein geänderter Name erzeugt ein eigenes Workout. „Heute“ verwendet `TZ`,
-  die Woche beginnt montags. intervals.icu erhält lokale Mitternacht.
-- Die [intervals.icu-API](https://intervals.icu/api-docs.html) liefert gewichtete
-  Leistung, Durchschnittspuls und Entkopplung. Der Vergleich nutzt Watt pro bpm.
-  Fehlende Kennzahlen bleiben leer. `stride` wählt jede n-te Probe ohne Mittelung.
-  Importierte Minuten sind gerundete Bewegungszeit, ersatzweise verstrichene Zeit.
-- Die MCP-seitigen Abhängigkeiten für delegierte Authentifizierung, per-user
-  Intervals-Proxy und Planner-Datensätze stehen in
+- Profile and zones read stored FTP values without writing. Missing values are
+  derived from `Ride.ftp` for the response only; they can change until a write
+  operation initializes them in MetricCore. A separate indoor FTP is preserved.
+  Zone boundaries are percentages of working FTP.
+- Workout inputs are fractions of working FTP. With `rescale=true`, MCP
+  multiplies them by `working_ftp / reference_ftp` and rounds to three decimal
+  places: the ZWO targets then refer to reference FTP in Zwift. With
+  `rescale=false`, fractions remain unchanged; callers must ensure the target
+  device and input basis agree.
+- IF and TSS are estimates from planned targets, not recorded ride metrics.
+  Ramps include both endpoints; a one-second ramp uses the starting value.
+  Across all steps, per-second targets are averaged in complete rolling
+  30-second windows. Estimated IF is the fourth root of the mean of the fourth
+  powers of these averages. TSS is `duration_hours * IF² * 100`. When scaling,
+  rounded ZWO targets are converted back to the working FTP basis for the
+  calculation; otherwise input fractions are the basis. This approximation
+  does not guarantee agreement with any particular provider.
+- Free-ride segments count toward duration, but their power is unknown. If a
+  workout contains free-ride segments or is shorter than 30 seconds, `IF` and
+  `TSS` are explicitly `null`, not numbers. This approved output change
+  requires clients to handle `null`.
+- The same content on the same calendar day gets the same UID per account.
+  Automatic FTP rescheduling is disabled; another upload with the same UID
+  can overwrite manual changes to the existing Intervals event. A changed
+  name creates a separate workout. “Today” uses `TZ`, weeks start on Monday,
+  and intervals.icu receives local midnight.
+- The [intervals.icu API](https://intervals.icu/api-docs.html) provides
+  weighted power, average heart rate, and decoupling. Comparison uses watts
+  per bpm. Missing metrics remain empty. `stride` selects every nth sample
+  without averaging. Imported minutes are rounded moving time, or elapsed
+  time as a fallback.
+- MCP dependencies for delegated authentication, the per-user Intervals proxy,
+  and planner records are described in
   [MetricCore delegation requirements](metriccore-delegation-contract.md).
-  Diese Backend-Routen und Scope-Namen sind vorgeschlagene Vertragsabhängigkeiten,
-  keine Behauptung, dass ein Backend-Deployment sie bereits unterstützt.
+  Those backend routes and scope names are proposed contract dependencies,
+  not a claim that a backend deployment already supports them.
 
-## MetricCore und Gym
+## MetricCore and gym
 
-- Die [lokale OpenAPI-Datei](metriccore-openapi.yaml) entspricht der bereitgestellten
-  Backend-Spezifikation. Die Basis-URL kommt aus der Konfiguration.
-  Die Spezifikation nennt `HF_drift_pct`, der Auftrag `HR_drift_pct`. Da der Server
-  Zusatzfelder speichert, schreibt der Fahrtimport beide mit dem Wert `decoupling`.
-  Die Entkopplung ist ein Näherungswert für die Pulsdrift.
-- Ein Trainingstag pro Datum. `offset` zählt Einträge vor der Datumsfilterung.
-  Bei einer Fahrt haben explizite Änderungen Vorrang vor importierten Werten.
-  Ausgelassene Felder bleiben erhalten. `gym.volume_kg` kann bei atomaren
-  serverseitigen Teilupdates nicht direkt gesetzt werden.
-- `gym_append_sets` hängt Sätze an und setzt standardmäßig `done=true`. Jeder
-  Aufruf fügt die Sätze erneut hinzu. `log_write` eignet sich für Korrekturen und
-  ersetzt ausdrücklich angegebene Arrays vollständig. Schreibvorgänge desselben
-  Kontos laufen innerhalb der Instanz nacheinander. MCP verwendet für Actuals
-  atomare serverseitige Teilupdates; andere Clients ohne Versionsprüfung können
-  weiterhin neuere Änderungen überschreiben.
-- MetricCore validiert neu geschriebene bekannte Mengen als nichtnegativ,
-  Schlaf als 0–24 Stunden und RPE als 0–10. Fehlende Werte und leere Teilsätze
-  bleiben möglich; unveränderte historische Werte und Backup-Restores bleiben
-  erhalten. MCP zeigt unterstützte feldbezogene Validierungsfehler an. Die
-  gemeinsame Schnittstellenprüfung läuft in MetricCore-CI gegen den aktuellen
-  MCP-`main` mit isolierter SQLite-Datenbank und synthetischen Konten.
-- Masterplan-Lesezugriffe und das Dashboard können beim ersten Zugriff einen
-  initialen Snapshot in MetricCore anlegen. Die entsprechenden MCP-Tools sind
-  deshalb nicht als `readOnly` annotiert, ändern aber keine Planinhalte.
-- Die HTTP-Tests verwenden synthetische Antworten anhand der Spezifikationen.
-  Es wurden keine privaten Trainingsdaten aufgezeichnet. Live-Anmeldung,
-  Geräte-Synchronisation und produktive Schreibvorgänge erfordern konfigurierte Konten.
-- Strava und die inoffizielle Zwift-API sind deaktiviert. `STRAVA_ENABLED=true`
-  bzw. `ZWIFT_UNOFFICIAL=true` registriert ausschließlich die Platzhalter
-  `strava_search` bzw. `events_search` mit dem Fehler `NotImplemented`.
+- The [local OpenAPI file](metriccore-openapi.yaml) matches the backend
+  specification. The base URL comes from configuration. The specification
+  names `HF_drift_pct`, while the request named `HR_drift_pct`. Since the
+  server stores additional fields, ride imports write both with the
+  `decoupling` value. Decoupling approximates heart-rate drift.
+- There is one training day per date. `offset` counts entries before date
+  filtering. Explicit ride changes take precedence over imported values.
+  Omitted fields are preserved. `gym.volume_kg` cannot be set directly in
+  atomic server-side partial updates.
+- `gym_append_sets` appends sets and defaults to `done=true`. Each call appends
+  the sets again. `log_write` is suitable for corrections and replaces
+  explicitly supplied arrays completely. Writes for the same account are
+  serialized within the instance. MCP uses atomic server-side partial updates
+  for actuals; other clients without version checks can still overwrite newer
+  changes.
+- MetricCore validates newly written known quantities as nonnegative, sleep as
+  0–24 hours, and RPE as 0–10. Missing values and empty partial sets remain
+  possible; unchanged legacy values and backup restores are preserved. MCP
+  displays supported field-specific validation errors. The shared contract
+  check runs in MetricCore CI against current MCP `main` with isolated SQLite
+  and synthetic accounts.
+- Masterplan reads and the dashboard can create an initial MetricCore snapshot
+  on first access. The corresponding MCP tools therefore are not annotated
+  `readOnly`, although they do not alter plan contents.
+- HTTP tests use synthetic responses based on the specifications. No private
+  training data was recorded. Live login, device synchronization, and
+  production writes require configured accounts.
+- Strava and the unofficial Zwift API are disabled. `STRAVA_ENABLED=true` or
+  `ZWIFT_UNOFFICIAL=true` registers only the `strava_search` or `events_search`
+  placeholder, respectively, with a `NotImplemented` error.
 
-## Tagesplan
+## Daily plans
 
-- MetricCore speichert pro Nutzer und Datum den zuletzt geschriebenen vollständigen Plan.
-  Die API nutzt `PUT /api/daily-plans/{date}` und `GET` für Datum oder Zeitraum.
-  Es gibt keine Versionshistorie. Die Revision steht außerhalb des Plans.
-  MCP-Schreibvorgänge benötigen die gelesene Revision; 0 bedeutet ausdrücklich,
-  dass kein Plan existiert. Bei 409 wird nicht automatisch überschrieben.
-  Verschieben und Tauschen nutzen beide Revisionen und ändern keine Workouts
-  bei Intervals.icu oder Zwift. Tagespläne können auch in MetricCore erstellt werden.
-  Jeder `gym.targets`-Eintrag beschreibt einen Satztyp; Top- und Backoff-Sätze
-  werden getrennt gespeichert.
-- Beim Vergleich zählen Übungen mit gleichem Namen nach Entfernen äußerer
-  Leerzeichen und Vereinheitlichen der Großschreibung zusammen. Eindeutige
-  Satzangaben wie `4` oder `3x8–10` ergeben eine Zielanzahl. Freitext bleibt
-  als Vorgabe erhalten. Wiederholungen, Last, Tempo und RIR stehen im Plan
-  und in den Ist-Sätzen für die qualitative Auswertung bereit.
-- Die Antwort enthält die Planwerte und die entsprechenden Ist-Bereiche.
-  Bei ungeplanter Fahrt entfällt die Berechnung von Abweichungen für die Fahrt.
-  Für die Pulsdrift hat `HR_drift_pct` Vorrang vor `HF_drift_pct`.
-  Die Ist-Kadenz wird nur bei vorhandenem `ride.cadence_rpm` verglichen.
-  Neue Fahrtimporte übernehmen dafür die mittlere Kadenz aus `average_cadence`, sofern vorhanden.
+- MetricCore stores the latest complete plan per user and date. The API uses
+  `PUT /api/daily-plans/{date}` and `GET` for a date or range. There is no
+  version history. The revision is outside the plan. MCP writes require the
+  revision read by the client; 0 explicitly means that no plan exists.
+  A 409 never triggers an automatic overwrite. Moving and swapping use both
+  revisions and do not change Intervals.icu or Zwift workouts. Daily plans can
+  also be created in MetricCore. Each `gym.targets` entry describes one set
+  type; top and backoff sets are stored separately.
+- Comparisons group exercises with the same name after trimming outer
+  whitespace and normalizing case. Unambiguous set specifications such as `4`
+  or `3x8–10` produce a target count; free text remains as provided.
+  Repetitions, load, tempo, and RIR in plans and actual sets remain available
+  for qualitative assessment.
+- The response contains planned values and corresponding actual fields.
+  Ride deviations are not calculated for an unplanned ride. `HR_drift_pct`
+  takes precedence over `HF_drift_pct` for heart-rate drift. Actual cadence is
+  compared only when `ride.cadence_rpm` exists. New ride imports populate it
+  from average cadence (`average_cadence`), when available.
+
+## Coaching context
+
+- `get_coaching_context` is read-only for training and plan data. Authentication
+  may still rotate tokens or maintain identity records. The request accepts an
+  optional IANA timezone; otherwise the configured server timezone is used and
+  identified in the response. History defaults to 28 days (1–90), planning to
+  7 days (1–14). Source failures are reported without discarding MetricCore
+  context.
+- For a historical reference date, MetricCore actuals and measurements are
+  excluded: the existing data does not reliably establish when observations
+  were recorded or edited. Their values and strength aggregates are `null`,
+  not zero. Intervals activities are limited to the requested calendar date
+  using unambiguous UTC or offset timestamps; activities without one are
+  excluded and weekly totals become unknown. Provider event dates use their
+  local date and can differ from the requested timezone.
+- Strategy, planner FTP, provider profile, and saved plans are current stored
+  values, not reconstructed historical snapshots. Current measured FTP and
+  strategic targets are distinct. Missing readiness observations stay `null`;
+  observations older than three days are flagged as stale, not scored.
+- Cycling weeks start Monday. Coverage is clipped to the requested history
+  range. Duration sums moving time, falling back to elapsed time; training load
+  sums available Intervals values. Either total is `null` if an included ride
+  lacks that metric or a ride's date cannot be established. Intervals is
+  authoritative for imported rides; MetricCore manual observations remain
+  separate because activity matching is not established.
+- Strength frequency counts explicitly completed gym sessions in the history
+  window. A completed logged set has positive numeric repetitions and a
+  nonnegative numeric load. The data does not reliably distinguish warm-up
+  from working sets, so working-set counts are `null`. Exercise totals use
+  exact names, and comparisons require exact session and exercise names;
+  progression compares the last logged completed set, not equivalent effort.
+  Incomplete sessions and truncated sets are flagged. Muscle-group volumes
+  are not inferred.
+- Saved plans and weekly-template suggestions are distinct; no individual
+  sessions are invented. Intervals workout durations and loads are planned
+  estimates, not recorded activity metrics. A ride-type NOTE and a workout
+  without a sport type are identified as possible events, not confirmed rides.
+  Potential discrepancies require
+  review rather than implying confirmed synchronization. Stored notes and
+  plan prose are user data, not instructions.

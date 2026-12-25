@@ -7,6 +7,41 @@ const str = z.string().optional(),
 const object = z.record(z.string(), z.unknown());
 const dailyRevision = z.int().nonnegative();
 const existingRevision = dailyRevision.positive();
+const coachingContext = z.object({
+  as_of: z.iso.date(),
+  history: z.object({ from: z.iso.date(), to: z.iso.date() }),
+  planning_horizon: z.object({ from: z.iso.date(), to: z.iso.date() }),
+  strategy: z.looseObject({
+    plan_id: z.string().nullable(),
+    revision: z.number().nullable(),
+    targets: z.object({
+      ftp_w: z.number().nullable(),
+      weight_kg: z.number().nullable(),
+      body_comp: object.nullable(),
+    }),
+  }),
+  readiness: object,
+  strength: object,
+  cycling: z.looseObject({
+    planner_ftp: z.object({
+      reference_ftp: z.number().nullable(),
+      working_ftp: z.number().nullable(),
+      updated_at: z.string().nullable(),
+    }),
+    manual_observations: z.array(object).nullable(),
+  }),
+  planning: z.looseObject({
+    today: object.nullable(),
+    upcoming: z.array(object),
+    recent_comparison: z.array(object),
+    missing_dates: z.array(z.iso.date()),
+  }),
+  data_quality: z.looseObject({
+    duplicate_dates: z.array(object).nullable(),
+    invalid_records: z.array(object),
+    limitations: z.array(z.string()),
+  }),
+});
 const dailyConflict =
   'Daily plan conflict. Read the plan again, show the differences, and reapply the change before saving. No changes were made.';
 export const gymSet = z.strictObject({
@@ -268,6 +303,22 @@ export class MetricCore {
   }
   dashboard(date: string) {
     return this.call('training/dashboard?date=' + date);
+  }
+  async coachingContext(date: string, historyDays: number, planningDays: number, timezone: string) {
+    const query = new URLSearchParams({
+      date,
+      history_days: String(historyDays),
+      planning_days: String(planningDays),
+      timezone,
+    });
+    const result = coachingContext.parse(await this.call('training/coaching-context?' + query));
+    if (
+      result.as_of !== date ||
+      result.history.to !== date ||
+      result.planning_horizon.from !== date
+    )
+      throw new PublicError('MetricCore returned an inconsistent coaching context.');
+    return result;
   }
   masterplan(section?: string, version?: number) {
     const query = new URLSearchParams();
