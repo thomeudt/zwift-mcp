@@ -1,6 +1,15 @@
 import { dailyPlan, type DailyPlan, compareDay } from '../engine/dailyPlan.js';
 import { z } from 'zod';
 import { PublicError } from '../config.js';
+import {
+  actualsV2,
+  actualSessionV2,
+  affectedLinkV2,
+  planV2,
+  workoutLinkV2,
+  type ActualsV2,
+  type PlanV2,
+} from '../engine/sessionV2.js';
 const str = z.string().optional(),
   num = z.number().optional(),
   bool = z.boolean().optional();
@@ -164,6 +173,18 @@ export class MetricCore {
       },
       body: JSON.stringify(body),
     });
+    if (res.status === 409) {
+      const error = object.safeParse(
+        await res
+          .clone()
+          .json()
+          .catch(() => undefined),
+      );
+      if (error.success && error.data.code === 'SESSION_V2_UPGRADE_REQUIRED')
+        throw new PublicError(
+          'This date or range contains v2 sessions. Use the versioned session tools; do not overwrite or project it as v1.',
+        );
+    }
     if (path.startsWith('training/masterplan')) {
       if (res.status === 409)
         throw new PublicError(
@@ -193,6 +214,12 @@ export class MetricCore {
       if (res.status === 404)
         throw new PublicError('Atomic training updates require the updated MetricCore backend.');
     }
+    if (path.startsWith('v2/sessions/') && res.status === 409)
+      throw new PublicError(
+        'Session conflict or legacy data exists. Read the day again; do not overwrite or convert it automatically.',
+      );
+    if (path.startsWith('v2/sessions/') && res.status === 404)
+      throw new PublicError('Versioned sessions require a compatible MetricCore backend.');
     if (res.status === 409 && path.startsWith('daily-plans/')) throw new PublicError(dailyConflict);
     if (res.status === 404 && path.startsWith('daily-plans/') && method === 'POST')
       throw new PublicError('The source daily plan no longer exists. Read it again before moving.');
@@ -349,6 +376,173 @@ export class MetricCore {
     const savedRevision = existingRevision.parse(result.revision);
     if (saved.date !== plan.date) throw new PublicError('Unexpected saved plan date.');
     return { date: saved.date, status: saved.status, plan: saved, revision: savedRevision };
+  }
+  async sessionCapabilities() {
+    return z
+      .object({
+        versions: z.array(z.string()),
+        import_idempotency: z.boolean(),
+      })
+      .parse(await this.call('v2/sessions/capabilities'));
+  }
+  async sessionTimeline(
+    kind: 'plan' | 'actual',
+    from: string | undefined,
+    to: string | undefined,
+    limit: number,
+    offset: number,
+  ) {
+    const query = new URLSearchParams({
+      kind,
+      limit: String(z.int().min(1).max(100).parse(limit)),
+      offset: String(z.int().nonnegative().parse(offset)),
+    });
+    if (from) query.set('from', z.iso.date().parse(from));
+    if (to) query.set('to', z.iso.date().parse(to));
+    if (from && to && from > to) throw new PublicError('Invalid timeline date range.');
+    const item = z.discriminatedUnion('source', [
+      z.strictObject({
+        source: z.literal('legacy'),
+        date: z.iso.date(),
+        legacy_id: kind === 'actual' ? z.int() : z.null(),
+        revision: kind === 'actual' ? z.string() : existingRevision,
+        data: object,
+      }),
+      z.strictObject({
+        source: z.literal('v2'),
+        date: z.iso.date(),
+        legacy_id: z.null(),
+        revision: existingRevision,
+        data: kind === 'actual' ? actualsV2 : planV2,
+      }),
+    ]);
+    const result = z
+      .strictObject({
+        kind: z.literal(kind),
+        items: z.array(item),
+        pagination: z.strictObject({
+          limit: z.int().positive(),
+          offset: z.int().nonnegative(),
+          total: z.int().nonnegative(),
+          hasMore: z.boolean(),
+          nextOffset: z.int().nonnegative().nullable(),
+        }),
+      })
+      .parse(await this.call(`v2/sessions/timeline?${query}`));
+    const page = result.pagination;
+    const next = offset + result.items.length;
+    if (
+      page.offset !== offset ||
+      page.limit !== limit ||
+      result.items.length > limit ||
+      (result.items.length > 0 && next > page.total) ||
+      page.hasMore !== next < page.total ||
+      (page.hasMore
+        ? page.nextOffset !== next || !result.items.length
+        : page.nextOffset !== null) ||
+      result.items.some((entry) => entry.source === 'v2' && entry.date !== entry.data.date)
+    )
+      throw new PublicError('Unexpected session timeline response.');
+    return result;
+  }
+  async sessionDay(kind: 'plans' | 'actuals', date: string) {
+    const result = await this.call(`v2/sessions/${kind}/${date}`);
+    const day =
+      kind === 'plans'
+        ? planV2.nullable().parse(result.day)
+        : actualsV2.nullable().parse(result.day);
+    const revision = dailyRevision.parse(result.revision);
+    if ((day && day.date !== date) || !!day !== revision > 0)
+      throw new PublicError('Unexpected versioned session response.');
+    return { day, revision };
+  }
+  async saveSessionDay(kind: 'plans' | 'actuals', day: PlanV2 | ActualsV2, revision: number) {
+    const result = await this.call(`v2/sessions/${kind}/${day.date}`, 'PUT', day, {
+      'If-Match': String(dailyRevision.parse(revision)),
+    });
+    const saved = kind === 'plans' ? planV2.parse(result.day) : actualsV2.parse(result.day);
+    const savedRevision = existingRevision.parse(result.revision);
+    if (saved.date !== day.date) throw new PublicError('Unexpected versioned session date.');
+    return { day: saved, revision: savedRevision };
+  }
+  async importSession(date: string, session: z.infer<typeof actualSessionV2>) {
+    const result = await this.call('v2/sessions/actuals/import', 'POST', { date, session });
+    const day = actualsV2.parse(result.day);
+    const revision = existingRevision.parse(result.revision);
+    const imported = z.boolean().parse(result.imported);
+    if (day.date !== date) throw new PublicError('Unexpected imported session date.');
+    return { day, revision, imported };
+  }
+  async setSessionWorkoutLink(
+    date: string,
+    sessionId: string,
+    link: z.infer<typeof workoutLinkV2> | null,
+    revision: number,
+  ) {
+    const result = await this.call(
+      `v2/sessions/plans/${date}/sessions/${encodeURIComponent(sessionId)}/workout-link`,
+      'PUT',
+      { link },
+      { 'If-Match': String(existingRevision.parse(revision)) },
+    );
+    const day = planV2.parse(result.day);
+    if (day.date !== date) throw new PublicError('Unexpected linked plan date.');
+    return {
+      day,
+      revision: existingRevision.parse(result.revision),
+      warning: 'This only changes the link; external events are not modified.',
+    };
+  }
+  async previewSessionMove(
+    date: string,
+    destination: string,
+    revision: number,
+    targetRevision: number,
+    swap: boolean,
+  ) {
+    const result = await this.call(
+      `v2/sessions/plans/${date}/move-preview`,
+      'POST',
+      { destination, targetRevision: dailyRevision.parse(targetRevision), swap },
+      { 'If-Match': String(existingRevision.parse(revision)) },
+    );
+    return {
+      affectedLinks: z.array(affectedLinkV2).parse(result.affectedLinks),
+      warning: z.string().parse(result.warning),
+    };
+  }
+  async moveSessionPlan(
+    date: string,
+    destination: string,
+    revision: number,
+    targetRevision: number,
+    swap: boolean,
+    affectedLinks: z.infer<typeof affectedLinkV2>[],
+  ) {
+    const result = await this.call(
+      `v2/sessions/plans/${date}/move`,
+      'POST',
+      { destination, targetRevision: dailyRevision.parse(targetRevision), swap, affectedLinks },
+      { 'If-Match': String(existingRevision.parse(revision)) },
+    );
+    const day = planV2.parse(result.day);
+    const swappedDay = planV2.nullable().parse(result.swappedDay);
+    const swappedRevision = existingRevision.nullable().parse(result.swappedRevision);
+    if (
+      day.date !== destination ||
+      !!swappedDay !== swap ||
+      (swappedDay && swappedDay.date !== date) ||
+      !!swappedDay !== (swappedRevision !== null)
+    )
+      throw new PublicError('Unexpected moved session response.');
+    return {
+      day,
+      revision: existingRevision.parse(result.revision),
+      swappedDay,
+      swappedRevision,
+      affectedLinks: z.array(affectedLinkV2).parse(result.affectedLinks),
+      warning: 'External events and actual sessions were not moved or changed.',
+    };
   }
   async getPlan(date: string) {
     const result = await this.call('daily-plans/' + date);
