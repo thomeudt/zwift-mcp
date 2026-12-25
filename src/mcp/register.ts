@@ -5,7 +5,7 @@ import { tools } from './tools.js';
 import { week, type Context } from './context.js';
 import { planAppMime, planAppUri } from './planAppResource.js';
 export function register(ctx: Context) {
-  const server = new McpServer({ name: 'zwift-mcp', version: '0.1.0' });
+  const server = new McpServer({ name: 'zwift-mcp', version: '1.0.0' });
   tools(server, ctx);
   const json = (uri: URL, value: unknown) => ({
     contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(value) }],
