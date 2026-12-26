@@ -55,11 +55,16 @@ it('requires valid S256 and exact callback hosts', () => {
   expect(pkce(v, v)).toBe(false);
   expect(pkce('short', hash('short'))).toBe(false);
   expect(allowed('https://claude.ai/api/mcp/auth_callback', config)).toBe(true);
+  expect(allowed('https://chatgpt.com/connector_platform_oauth_redirect', config)).toBe(true);
+  expect(allowed('https://grok.com/connectors-oauth-exchange-code/', config)).toBe(true);
   for (const uri of [
     'https://claude.ai.attacker.test',
     'https://claude.ai@evil.test',
     'http://chatgpt.com',
     'https://chatgpt.com/#x',
+    'https://grok.com.evil.test/connectors-oauth-exchange-code/',
+    'https://sub.grok.com/connectors-oauth-exchange-code/',
+    'http://grok.com/connectors-oauth-exchange-code/',
   ])
     expect(allowed(uri, config)).toBe(false);
 });

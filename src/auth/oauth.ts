@@ -83,29 +83,75 @@ export function oauth(
       }),
   );
   app.post('/register', limit(10), (req, res) => {
+    const suppliedUris = z.array(z.string()).min(1).max(20).safeParse(req.body?.redirect_uris);
+    if (suppliedUris.success) {
+      for (const uri of suppliedUris.data) {
+        let host: string;
+        try {
+          host = new URL(uri).hostname.slice(0, 253) || '(unavailable)';
+        } catch {
+          logger.warn(
+            { reason: 'malformed_redirect_uri', host: '(unavailable)' },
+            'Registration rejected',
+          );
+          return res.status(400).json({
+            error: 'invalid_redirect_uri',
+            error_description: 'The redirect URI is invalid or not allowed.',
+          });
+        }
+        if (!allowed(uri, c)) {
+          logger.warn({ reason: 'redirect_uri_not_allowed', host }, 'Registration rejected');
+          return res.status(400).json({
+            error: 'invalid_redirect_uri',
+            error_description: 'The redirect URI is invalid or not allowed.',
+          });
+        }
+      }
+    }
     const parsed = z
       .object({
         redirect_uris: redirects,
-        token_endpoint_auth_method: z.literal('none').optional(),
+        token_endpoint_auth_method: z
+          .enum(['none', 'client_secret_basic', 'client_secret_post', 'client_secret_jwt'])
+          .optional(),
         grant_types: z.array(z.enum(['authorization_code', 'refresh_token'])).optional(),
         response_types: z.array(z.literal('code')).optional(),
       })
       .safeParse(req.body);
-    if (!parsed.success || !parsed.data.redirect_uris.every((u) => allowed(u, c)))
+    if (!parsed.success) {
+      logger.warn({ reason: 'invalid_client_metadata' }, 'Registration rejected');
       return res.status(400).json({ error: 'invalid_client_metadata' });
+    }
     const id = random();
     store.put('clients', id, parsed.data.redirect_uris);
     res.status(201).json({ ...parsed.data, client_id: id, token_endpoint_auth_method: 'none' });
   });
   app.get('/authorize', limit(30), async (req, res) => {
+    let reason = 'invalid_request';
     try {
-      const auth = request.parse(req.query);
+      const parsed = request.safeParse(req.query);
+      if (!parsed.success) {
+        const fields = new Set(parsed.error.issues.map((issue) => issue.path[0]));
+        if (fields.has('redirect_uri')) reason = 'invalid_redirect_uri';
+        else if (fields.has('resource')) reason = 'invalid_resource';
+        else if (fields.has('client_id')) reason = 'invalid_client';
+        else if (fields.has('code_challenge') || fields.has('code_challenge_method'))
+          reason = 'invalid_pkce';
+        throw Error();
+      }
+      const auth = parsed.data;
       const { client_id: id, redirect_uri: uri } = auth;
-      if (auth.resource !== resource || !allowed(uri, c)) throw Error();
+      reason = 'invalid_resource';
+      if (auth.resource !== resource) throw Error();
+      reason = 'invalid_redirect_uri';
+      if (!allowed(uri, c)) throw Error();
+      reason = 'invalid_client';
       const uris =
         staticClient(id)?.redirect_uris ??
         (id.startsWith('https://') ? await cimd(id, store, c) : store.get<string[]>('clients', id));
-      if (!uris?.includes(uri)) throw Error();
+      if (!uris) throw Error();
+      reason = 'redirect_uri_not_registered';
+      if (!uris.includes(uri)) throw Error();
       const state = random(),
         verifier = random(),
         nonce = random(),
@@ -118,6 +164,7 @@ export function oauth(
         path: '/',
         maxAge: 600000,
       });
+      reason = 'provider_authorization';
       res.redirect(
         await provider.authorizationUrl({
           state,
@@ -126,6 +173,7 @@ export function oauth(
         }),
       );
     } catch {
+      logger.warn({ reason }, 'Authorization request rejected');
       res.status(400).json({ error: 'invalid_request' });
     }
   });

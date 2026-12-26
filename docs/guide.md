@@ -5,7 +5,7 @@ Return to the [project overview](../README.md) for a shorter introduction.
 The shared reliability and data integrity plan is maintained in
 [MetricCore's roadmap](https://github.com/thomeudt/metriccore/blob/main/docs/ROADMAP.md).
 
-Connect Claude and ChatGPT to your training over Streamable HTTP. Build Zwift
+Connect Claude, ChatGPT, and Grok to your training over Streamable HTTP. Build Zwift
 workouts, schedule them via Intervals.icu, and manage rides, strength training,
 and daily records in MetricCore. The tools enabled by default are available at
 `https://<your-domain>/mcp`.
@@ -175,14 +175,24 @@ This example uses a placeholder secret for Claude.
 ]
 ```
 
-The default `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com` applies to redirect
+The default `ALLOWED_REDIRECT_HOSTS=claude.ai,chatgpt.com,grok.com` applies to redirect
 URIs for all registration methods and to CIMD metadata hosts. Add `localhost`
 only for local testing. CIMD retrieval requires HTTPS, rejects redirects and
 non-public connection addresses, and permits document paths on the configured
-hosts; add only hosts trusted to serve client metadata. Sign-in uses
+hosts; add only hosts trusted to serve client metadata. Hosts must match exactly;
+subdomains are not included. Sign-in uses
 PKCE S256. Access tokens last one hour. Refresh tokens rotate and last 30 days.
 Reusing a rotated refresh token revokes its token family. Reconnect if the OIDC
 provider revokes authorization.
+
+## Connect Grok
+
+In Grok, add a custom connector using `<BASE>/mcp`, then sign in through your
+OIDC provider. Dynamic registration uses Grok's
+`https://grok.com/connectors-oauth-exchange-code/` redirect. The connector is
+registered as a public OAuth client and must use PKCE S256.
+If `ALLOWED_REDIRECT_HOSTS` is already set in `.env`, add `grok.com` to that
+list and restart the server; changing the default does not update existing settings.
 
 ## Use it in chat
 

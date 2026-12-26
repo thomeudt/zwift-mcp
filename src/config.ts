@@ -62,7 +62,7 @@ export const configuration = z
           .split(',')
           .map((email) => email.trim()),
       ),
-    ALLOWED_REDIRECT_HOSTS: list.default(['claude.ai', 'chatgpt.com']),
+    ALLOWED_REDIRECT_HOSTS: list.default(['claude.ai', 'chatgpt.com', 'grok.com']),
     STATIC_CLIENTS: z
       .string()
       .default('[]')
