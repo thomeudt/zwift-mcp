@@ -98,7 +98,8 @@
 - Masterplan reads and the dashboard can create an initial MetricCore snapshot
   on first access. The corresponding MCP tools therefore are not annotated
   `readOnly`, although they do not alter plan contents.
-- Existing session days retain their stored format, even past cutover. For new
+- Existing session days retain their stored format, even past cutover; existing
+  v1 days at or after the cutover are read-only. For new
   days, `default_format=v2` selects v2 regardless of `cutover_date`;
   `default_format=v1` selects v1 before the inclusive v2 cutover and v2 on/after
   it (or v1 on every date when no cutover is set). MCP fails closed when

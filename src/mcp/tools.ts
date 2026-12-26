@@ -25,7 +25,7 @@ const date = z.iso.date();
 const range = { from: date, to: date };
 const id = z.union([identifier, z.int().positive()]);
 const sessionCutoverGuidance =
-  'Call session_capabilities_v2 before date-specific writes. Both cutover_date and default_format must be present; an explicitly null cutover_date means no boundary, but an omitted field is unavailable and requires fail-closed behavior for new days and provider writes. When default_format is v1, cutover_date is the inclusive first v2 training date. For an existing day, read get_session_timeline_v2 and preserve its source/version even if it differs from the cutover or default. For new days, default_format v2 always selects v2 regardless of cutover_date; default_format v1 selects v1 before cutover_date and v2 on or after it (or v1 for every date when cutover_date is explicitly null). Never convert formats.';
+  'Call session_capabilities_v2 before date-specific writes. Both cutover_date and default_format must be present; an explicitly null cutover_date means no boundary, but an omitted field is unavailable and requires fail-closed behavior for new days and provider writes. When default_format is v1, cutover_date is the inclusive first v2 training date. For an existing day, read get_session_timeline_v2 and preserve its source/version even if it differs from the cutover or default. Existing v1 days on or after the cutover are read-only. For new days, default_format v2 always selects v2 regardless of cutover_date; default_format v1 selects v1 before cutover_date and v2 on or after it (or v1 for every date when cutover_date is explicitly null). Never convert formats.';
 type Result = Record<string, unknown>;
 type SessionFormat = 'v1' | 'v2';
 function completeSessionPolicy(
@@ -653,7 +653,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'propose_daily_plan',
-    `Propose a complete DAY_PLAN v1 for user review without saving. First read get_daily_plan and provide its revision (0 if absent). Preserve historical unknown fields; for target edits provide ordered targetOperations against that revision. Removing a target also deletes its unknown fields and requires explicit approval. The user can approve and save in the card. If the card is unavailable, show the proposal and ask for explicit consent before save_daily_plan. Do not call save_daily_plan again if the card already saved. Preserve an existing v1 plan even after cutover; for a new day, use v1 only when default_format is v1 and there is no cutover or the date is before it. ${sessionCutoverGuidance}`,
+    `Propose a complete DAY_PLAN v1 for user review without saving. First read get_daily_plan and provide its revision (0 if absent). Preserve historical unknown fields; for target edits provide ordered targetOperations against that revision. Removing a target also deletes its unknown fields and requires explicit approval. The user can approve and save in the card. If the card is unavailable, show the proposal and ask for explicit consent before save_daily_plan. Do not call save_daily_plan again if the card already saved. Existing v1 plans at or after cutover are read-only and cannot be converted; for a new day, use v1 only when default_format is v1 and there is no cutover or the date is before it. ${sessionCutoverGuidance}`,
     {
       plan: dailyPlan,
       targetOperations: planTargetOperations
@@ -679,7 +679,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_daily_plan',
-    `First use propose_daily_plan for user review. Call this tool only after explicit user consent, and never call it again if the card already saved. Read get_daily_plan first, then save the complete DAY_PLAN v1 with its revision and any reviewed targetOperations. Never replay target operations on a different revision. For a new date use revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each new gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts. Preserve an existing v1 plan even after cutover; for a new day, use v1 only when default_format is v1 and there is no cutover or the date is before it. If policy selects v2, use save_plan_v2 instead. ${sessionCutoverGuidance}`,
+    `First use propose_daily_plan for user review. Call this tool only after explicit user consent, and never call it again if the card already saved. Read get_daily_plan first, then save the complete DAY_PLAN v1 with its revision and any reviewed targetOperations. Never replay target operations on a different revision. For a new date use revision 0 only after reading that no plan exists. A 409 requires rereading, showing differences and reapplying changes; never overwrite automatically. Each new gym.targets entry must contain one set type; split top and backoff sets into separate entries. Does not change actuals or schedule workouts. Existing v1 plans at or after cutover are read-only and cannot be converted; for a new day, use v1 only when default_format is v1 and there is no cutover or the date is before it. If policy selects v2, use save_plan_v2 instead. ${sessionCutoverGuidance}`,
     {
       plan: dailyPlan,
       targetOperations: planTargetOperations
@@ -753,7 +753,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'log_write',
-    `Merge reported actuals into a legacy training day. First use log_get and supply its revision; 0 means no entry exists. On conflict read again and review changes. Send only fields that should change. Gym sets cannot be replaced here; use gym_append_sets for additional sets. Optionally import a cycling activity. Preserve existing legacy actuals regardless of date. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; use save_actuals_v2 when default_format is v2 or when default_format is v1 and the date is on/after cutover. ${sessionCutoverGuidance}`,
+    `Merge reported actuals into a legacy training day. First use log_get and supply its revision; 0 means no entry exists. On conflict read again and review changes. Send only fields that should change. Gym sets cannot be replaced here; use gym_append_sets for additional sets. Optionally import a cycling activity. Existing legacy actuals at or after cutover are read-only and cannot be converted. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; use save_actuals_v2 when default_format is v2 or when default_format is v1 and the date is on/after cutover. ${sessionCutoverGuidance}`,
     {
       date,
       revision: actualRevision,
@@ -791,7 +791,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'gym_append_sets',
-    `Append new strength training sets to a legacy training day. First use log_get and supply its revision. On conflict or an uncertain result, read and review the day before any retry; do not append blindly. Preserve existing legacy actuals regardless of date. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; otherwise use save_actuals_v2. ${sessionCutoverGuidance}`,
+    `Append new strength training sets to a legacy training day. First use log_get and supply its revision. On conflict or an uncertain result, read and review the day before any retry; do not append blindly. Existing legacy actuals at or after cutover are read-only and cannot be converted. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; otherwise use save_actuals_v2. ${sessionCutoverGuidance}`,
     {
       date: date.default(today),
       revision: actualRevision,
