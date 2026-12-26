@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { planTempoDescription } from './tempo.js';
 
 const id = z
   .string()
@@ -29,7 +30,7 @@ const prescription = z.strictObject({
   reps: z.strictObject({ min: number, max: number }).nullable().optional(),
   load: load.optional(),
   rir: number.optional(),
-  tempo: text.optional(),
+  tempo: text.optional().describe(planTempoDescription),
   rest_seconds: number.optional(),
   notes: text.optional(),
   legacy_text: text.optional(),

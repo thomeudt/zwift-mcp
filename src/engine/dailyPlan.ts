@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { planTempoDescription } from './tempo.js';
 
 const text = z.string();
 const examples = z.array(text).min(1);
@@ -11,7 +12,9 @@ export const dailyPlan = z.looseObject({
     start_time: text,
     session_type: text,
     targets: z.array(
-      z.looseObject({ exercise: text, sets: text, load: text, RIR: text, tempo: text }),
+      z.looseObject({
+        exercise: text, sets: text, load: text, RIR: text, tempo: text.describe(planTempoDescription),
+      }),
     ),
   }),
   ride: z.looseObject({
@@ -45,7 +48,9 @@ export const dailyPlan = z.looseObject({
 });
 export type DailyPlan = z.infer<typeof dailyPlan>;
 
-const target = z.strictObject({ exercise: text, sets: text, load: text, RIR: text, tempo: text });
+const target = z.strictObject({
+  exercise: text, sets: text, load: text, RIR: text, tempo: text.describe(planTempoDescription),
+});
 const targetChanges = target.partial().refine((value) => Object.keys(value).length > 0);
 const targetIndex = z.int().nonnegative();
 export const planTargetOperations = z
