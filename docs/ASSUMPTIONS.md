@@ -141,6 +141,10 @@
   revisions and do not change Intervals.icu or Zwift workouts. Daily plans can
   also be created in MetricCore. Each `gym.targets` entry describes one set
   type; top and backoff sets are stored separately.
+- For v1 and v2 plan tempos, use four characters for eccentric, bottom hold,
+  concentric and top hold, in seconds or `X` (for example `3010`). Leave tempo
+  empty when none was agreed, rather than adding free text. Existing values
+  are still accepted unchanged.
 - Comparisons group exercises with the same name after trimming outer
   whitespace and normalizing case. Unambiguous set specifications such as `4`
   or `3x8–10` produce a target count; free text remains as provided.
