@@ -191,6 +191,8 @@ In Grok, add a custom connector using `<BASE>/mcp`, then sign in through your
 OIDC provider. Dynamic registration uses Grok's
 `https://grok.com/connectors-oauth-exchange-code/` redirect. The connector is
 registered as a public OAuth client and must use PKCE S256.
+If `ALLOWED_REDIRECT_HOSTS` is already set in `.env`, add `grok.com` to that
+list and restart the server; changing the default does not update existing settings.
 
 ## Use it in chat
 
