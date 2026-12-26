@@ -11,6 +11,8 @@ import { Store } from './store/db.js';
 import { context } from './mcp/context.js';
 import { register } from './mcp/register.js';
 
+const allowedOrigins = new Set(['https://claude.ai', 'https://chatgpt.com', 'https://grok.com']);
+
 // HTTP 200 can carry a JSON-RPC error. Retain only the outcome for this request.
 class HandshakeTransport extends StreamableHTTPServerTransport {
   outcome: { rpcError: number } | { toolCount: number } | undefined;
@@ -103,11 +105,7 @@ export function createApp(c: Config, store = new Store(c), oidc = new OIDC(c, st
         }
       });
       const origin = req.get('Origin');
-      if (
-        origin !== undefined &&
-        origin !== c.PUBLIC_BASE_URL &&
-        !['https://claude.ai', 'https://chatgpt.com'].includes(origin)
-      )
+      if (origin !== undefined && origin !== c.PUBLIC_BASE_URL && !allowedOrigins.has(origin))
         return res.sendStatus(403);
       next();
     },

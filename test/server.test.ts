@@ -57,7 +57,155 @@ it('rate limits MCP requests by client IP before bearer authentication', async (
   }
 });
 
-it.each(['DCR', 'CIMD'])(
+it('allows only the fixed client origins or this server origin', async () => {
+  const db = new Store(config);
+  const { app } = createApp(
+    { ...config, ALLOWED_REDIRECT_HOSTS: [...config.ALLOWED_REDIRECT_HOSTS, 'extra.example'] },
+    db,
+  );
+  const listener = app.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const address = listener.address();
+  if (!address || typeof address === 'string') throw Error();
+  const url = `http://127.0.0.1:${address.port}/mcp`;
+  try {
+    for (const origin of [
+      'https://claude.ai',
+      'https://chatgpt.com',
+      'https://grok.com',
+      config.PUBLIC_BASE_URL,
+    ])
+      expect((await fetch(url, { headers: { origin } })).status).toBe(401);
+    for (const origin of [
+      'https://grok.com.evil.test',
+      'https://sub.grok.com',
+      'http://grok.com',
+      'https://evil.test',
+      'https://extra.example',
+    ])
+      expect((await fetch(url, { headers: { origin } })).status).toBe(403);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      listener.close((error) => (error ? reject(error) : resolve())),
+    );
+    db.db.close();
+  }
+});
+
+it('classifies registration and authorization rejections without logging URLs or secrets', async () => {
+  const db = new Store(config);
+  const { app, logger } = createApp(config, db);
+  const warnings = vi.spyOn(logger, 'warn');
+  const listener = app.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const address = listener.address();
+  if (!address || typeof address === 'string') throw Error();
+  const base = `http://127.0.0.1:${address.port}`;
+  const redirectUri = 'https://grok.com/connectors-oauth-exchange-code/';
+  const register = (body: object) =>
+    fetch(base + '/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  try {
+    for (const [uri, host] of [
+      ['https://grok.com.evil.test/path?code=private-code', 'grok.com.evil.test'],
+      ['https://sub.grok.com/path', 'sub.grok.com'],
+      ['http://grok.com/path', 'grok.com'],
+      ['https://private-user:private-password@grok.com/path', 'grok.com'],
+    ]) {
+      const response = await register({ redirect_uris: [uri] });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_redirect_uri',
+        error_description: expect.any(String),
+      });
+      expect(warnings).toHaveBeenLastCalledWith(
+        { reason: 'redirect_uri_not_allowed', host },
+        'Registration rejected',
+      );
+    }
+    const malformed = await register({ redirect_uris: ['not a URL'] });
+    expect(await malformed.json()).toMatchObject({ error: 'invalid_redirect_uri' });
+    expect(warnings).toHaveBeenLastCalledWith(
+      { reason: 'malformed_redirect_uri', host: '(unavailable)' },
+      'Registration rejected',
+    );
+    const invalid = await register({ redirect_uris: [redirectUri], grant_types: ['password'] });
+    expect(await invalid.json()).toEqual({ error: 'invalid_client_metadata' });
+    expect(warnings).toHaveBeenLastCalledWith(
+      { reason: 'invalid_client_metadata' },
+      'Registration rejected',
+    );
+    const unsupportedMethod = await register({
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: 'private_key_jwt',
+    });
+    expect(await unsupportedMethod.json()).toEqual({ error: 'invalid_client_metadata' });
+    let clientId = '';
+    for (const method of ['client_secret_basic', 'client_secret_post', 'client_secret_jwt']) {
+      const response = await register({
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: method,
+        client_secret: 'private-client-secret',
+      });
+      expect(response.status).toBe(201);
+      const result = (await response.json()) as {
+        client_id: string;
+        token_endpoint_auth_method: string;
+        client_secret?: string;
+      };
+      expect(result.token_endpoint_auth_method).toBe('none');
+      expect(result.client_secret).toBeUndefined();
+      clientId = result.client_id;
+    }
+    const valid = {
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      resource: config.PUBLIC_BASE_URL + '/mcp',
+      response_type: 'code',
+      code_challenge_method: 'S256',
+      code_challenge: hash(random()),
+      state: 'private-state',
+    };
+    for (const [change, reason] of [
+      [{ redirect_uri: 'https://grok.com.evil.test/?code=private-code' }, 'invalid_redirect_uri'],
+      [{ redirect_uri: redirectUri + 'other' }, 'redirect_uri_not_registered'],
+      [{ resource: 'https://evil.test/?token=private-token' }, 'invalid_resource'],
+      [{ client_id: 'unknown-client' }, 'invalid_client'],
+      [{ code_challenge_method: 'plain' }, 'invalid_pkce'],
+      [{ code_challenge: 'private-challenge' }, 'invalid_pkce'],
+    ] as const) {
+      const response = await fetch(
+        base + '/authorize?' + new URLSearchParams({ ...valid, ...change }),
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_request' });
+      expect(warnings).toHaveBeenLastCalledWith({ reason }, 'Authorization request rejected');
+    }
+    const logged = JSON.stringify(warnings.mock.calls);
+    for (const value of [
+      'private-code',
+      'private-token',
+      'private-state',
+      'private-client-secret',
+      'private-user',
+      'private-password',
+      'private-challenge',
+      'https://',
+    ])
+      expect(logged).not.toContain(value);
+  } finally {
+    warnings.mockRestore();
+    await new Promise<void>((resolve, reject) =>
+      listener.close((error) => (error ? reject(error) : resolve())),
+    );
+    db.db.close();
+  }
+});
+
+it.each(['DCR', 'CIMD', 'Grok'])(
   'preserves MCP OAuth, registration, PKCE, metadata and tool schemas with %s',
   async (registration) => {
     const db = new Store(config);
@@ -101,15 +249,28 @@ it.each(['DCR', 'CIMD'])(
       const redirect_uri =
         registration === 'DCR'
           ? 'https://claude.ai/api/mcp/auth_callback'
-          : 'https://chatgpt.com/connector_platform_oauth_redirect';
+          : registration === 'CIMD'
+            ? 'https://chatgpt.com/connector_platform_oauth_redirect'
+            : 'https://grok.com/connectors-oauth-exchange-code/';
       let client_id: string;
-      if (registration === 'DCR') {
+      if (registration !== 'CIMD') {
         const register = await fetch(base + '/register', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ redirect_uris: [redirect_uri] }),
+          body: JSON.stringify({
+            redirect_uris: [redirect_uri],
+            ...(registration === 'Grok' && { token_endpoint_auth_method: 'client_secret_basic' }),
+          }),
         });
-        client_id = ((await register.json()) as { client_id: string }).client_id;
+        expect(register.status).toBe(201);
+        const registered = (await register.json()) as {
+          client_id: string;
+          token_endpoint_auth_method: string;
+          client_secret?: string;
+        };
+        expect(registered.token_endpoint_auth_method).toBe('none');
+        expect(registered.client_secret).toBeUndefined();
+        client_id = registered.client_id;
       } else {
         client_id = 'https://chatgpt.com/oauth/client.json';
         nock('https://chatgpt.com')
@@ -196,6 +357,16 @@ it.each(['DCR', 'CIMD'])(
           method: 'POST',
           body: new URLSearchParams({ client_id, resource, ...body }),
         });
+      if (registration === 'Grok')
+        expect(
+          (
+            await issue({
+              grant_type: 'authorization_code',
+              code: 'unused',
+              client_secret: 'not-accepted',
+            })
+          ).status,
+        ).toBe(401);
       const exchange = () =>
         issue({
           grant_type: 'authorization_code',
