@@ -74,8 +74,9 @@
 
 ## MetricCore and gym
 
-- The [local OpenAPI file](metriccore-openapi.yaml) matches the backend
-  specification. The base URL comes from configuration. The specification
+- The [MetricCore OpenAPI specification](https://github.com/thomeudt/metriccore/blob/main/workout-tracker-backend/openapi.yaml)
+  documents the backend; deployments may run a different revision. The base
+  URL comes from configuration. The specification
   names `HF_drift_pct`, while the request named `HR_drift_pct`. Since the
   server stores additional fields, ride imports write both with the
   `decoupling` value. Decoupling approximates heart-rate drift.

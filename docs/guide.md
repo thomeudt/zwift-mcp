@@ -321,7 +321,8 @@ and compare rather than overwrite.
 An external agent creates a `DAY_PLAN v1` and stores it by account and date in
 MetricCore through `PUT /api/daily-plans/{date}`.
 The two GET routes return a single plan or a date range. The MCP server compares
-plans against the separately stored `actuals` records. [OpenAPI specification](metriccore-openapi.yaml)
+plans against the separately stored `actuals` records.
+[OpenAPI specification](https://github.com/thomeudt/metriccore/blob/main/workout-tracker-backend/openapi.yaml)
 
 ### Coaching workflow
 
