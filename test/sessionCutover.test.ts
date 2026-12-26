@@ -373,7 +373,7 @@ it('routes approved v1/v2 day writes and blocks unsafe Intervals scheduling acro
         (body: unknown) => JSON.stringify(body) === JSON.stringify(updatedExistingV1Plan),
       )
       .matchHeader('if-match', '1')
-      .reply(200, { plan: updatedExistingV1Plan, revision: 2 })
+      .reply(409, { error: 'Legacy day is read-only', code: 'SESSION_V2_REQUIRED' })
       .get(`/api/v2/sessions/plans/${defaultV2Date}`)
       .times(2)
       .reply(200, { day: null, revision: 0 })
@@ -506,8 +506,7 @@ it('routes approved v1/v2 day writes and blocks unsafe Intervals scheduling acro
         arguments: { plan: updatedExistingV1Plan, revision: 1 },
       });
       expect(existingV1Save.structuredContent).toMatchObject({
-        date: existingV1Date,
-        revision: 2,
+        error: expect.stringContaining('Existing v1 days are read-only and cannot be converted'),
       });
 
       scope.done();

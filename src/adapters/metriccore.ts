@@ -212,7 +212,7 @@ export class MetricCore {
       );
       if (error.success && error.data.code === 'SESSION_V2_REQUIRED')
         throw new PublicError(
-          'MetricCore requires a v2 training session for this date (SESSION_V2_REQUIRED). Use the v2 session tools; do not retry with a legacy v1 write.',
+          'MetricCore requires v2 for this date (SESSION_V2_REQUIRED). Existing v1 days are read-only and cannot be converted when on or after the cutover. Use v2 tools only for a new day; do not retry with a v1 write.',
         );
       if (error.success && error.data.code === 'SESSION_V1_REQUIRED')
         throw new PublicError(

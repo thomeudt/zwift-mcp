@@ -435,7 +435,7 @@ it('reports required v1/v2 formats before the generic actuals conflict', async (
     .reply(409, { error: 'Format changed', code: 'SESSION_V1_REQUIRED' });
 
   await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow(
-    'requires a v2 training session for this date',
+    'Existing v1 days are read-only and cannot be converted',
   );
   await expect(metric.write(date, { sleep_h: 8 }, revision)).rejects.toThrow(
     'requires a legacy v1 training day for this date',
