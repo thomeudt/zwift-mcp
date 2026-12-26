@@ -28,7 +28,7 @@ provider, deployment, and connecting your AI client.
 - [Setup, deployment, and available tools](docs/guide.md)
 - [Assumptions and limitations](docs/ASSUMPTIONS.md)
 - [MetricCore delegated-access contract](docs/metriccore-delegation-contract.md)
-- [MetricCore API specification](docs/metriccore-openapi.yaml)
+- [MetricCore API specification](https://github.com/thomeudt/metriccore/blob/main/workout-tracker-backend/openapi.yaml)
 - [Shared roadmap](https://github.com/thomeudt/metriccore/blob/main/docs/ROADMAP.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
