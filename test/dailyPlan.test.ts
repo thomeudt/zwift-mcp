@@ -9,19 +9,32 @@ const plan = dailyPlan.parse(JSON.parse(readFileSync('test/fixtures/day-plan.jso
 const { date } = plan;
 it('describes plan tempos in v1, target updates and v2 without rejecting legacy values', () => {
   for (const schema of [dailyPlan, planTargetOperations, planV2]) {
-    expect(JSON.stringify(z.toJSONSchema(schema))).toContain(planTempoDescription.replaceAll('"', '\\"'));
+    expect(JSON.stringify(z.toJSONSchema(schema))).toContain(
+      planTempoDescription.replaceAll('"', '\\"'),
+    );
   }
   const legacy = structuredClone(plan);
   legacy.gym.targets[0]!.tempo = 'kontrolliert';
   expect(dailyPlan.parse(legacy).gym.targets[0]!.tempo).toBe('kontrolliert');
-  expect(planTargetOperations.parse([{ op: 'update', index: 0, changes: { tempo: 'langsam' } }]))
-    .toMatchObject([{ changes: { tempo: 'langsam' } }]);
+  expect(
+    planTargetOperations.parse([{ op: 'update', index: 0, changes: { tempo: 'langsam' } }]),
+  ).toMatchObject([{ changes: { tempo: 'langsam' } }]);
   const v2 = {
-    version: 'DAY_PLAN v2', date, status: 'planned', sessions: [{
-      session_id: 's', sport: 'strength', exercises: [{
-        recorded_name: 'Row', sets: [{ type: 'working', count: 1, tempo: 'kontrolliert' }],
-      }],
-    }],
+    version: 'DAY_PLAN v2',
+    date,
+    status: 'planned',
+    sessions: [
+      {
+        session_id: 's',
+        sport: 'strength',
+        exercises: [
+          {
+            recorded_name: 'Row',
+            sets: [{ type: 'working', count: 1, tempo: 'kontrolliert' }],
+          },
+        ],
+      },
+    ],
   };
   expect(planV2.parse(v2).sessions[0]!.exercises[0]!.sets[0]!.tempo).toBe('kontrolliert');
 });

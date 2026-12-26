@@ -13,7 +13,11 @@ export const dailyPlan = z.looseObject({
     session_type: text,
     targets: z.array(
       z.looseObject({
-        exercise: text, sets: text, load: text, RIR: text, tempo: text.describe(planTempoDescription),
+        exercise: text,
+        sets: text,
+        load: text,
+        RIR: text,
+        tempo: text.describe(planTempoDescription),
       }),
     ),
   }),
@@ -49,7 +53,11 @@ export const dailyPlan = z.looseObject({
 export type DailyPlan = z.infer<typeof dailyPlan>;
 
 const target = z.strictObject({
-  exercise: text, sets: text, load: text, RIR: text, tempo: text.describe(planTempoDescription),
+  exercise: text,
+  sets: text,
+  load: text,
+  RIR: text,
+  tempo: text.describe(planTempoDescription),
 });
 const targetChanges = target.partial().refine((value) => Object.keys(value).length > 0);
 const targetIndex = z.int().nonnegative();
