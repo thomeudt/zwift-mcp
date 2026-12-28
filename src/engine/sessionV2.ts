@@ -92,7 +92,7 @@ export const actualSessionV2 = z.strictObject({
   duration_min: number.optional(),
   notes: text.optional(),
   measured: z
-    .looseObject({ RPE: z.number().min(0).max(10).optional() })
+    .looseObject({ RPE: z.number().min(0).max(10).nullable().optional() })
     .nullable()
     .optional(),
   sets: z
