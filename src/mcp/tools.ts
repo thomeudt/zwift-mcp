@@ -26,6 +26,11 @@ const range = { from: date, to: date };
 const id = z.union([identifier, z.int().positive()]);
 const sessionCutoverGuidance =
   'Call session_capabilities_v2 before date-specific writes. Both cutover_date and default_format must be present; an explicitly null cutover_date means no boundary, but an omitted field is unavailable and requires fail-closed behavior for new days and provider writes. When default_format is v1, cutover_date is the inclusive first v2 training date. For an existing day, read get_session_timeline_v2 and preserve its source/version even if it differs from the cutover or default. Existing v1 days on or after the cutover are read-only. For new days, default_format v2 always selects v2 regardless of cutover_date; default_format v1 selects v1 before cutover_date and v2 on or after it (or v1 for every date when cutover_date is explicitly null). Never convert formats.';
+const mealGuidance =
+  'When the user discusses a meal without quantities, offer a photo if the AI app supports images; do not offer one unprompted during a check-in or training planning. ' +
+  'Nutrition totals_* are whole-day totals, not meal values: read the day first, add the new meal, and append its description with quantities to the appropriate meal field while preserving existing text and other meals. ' +
+  'If previous totals are missing or invalid while meals are described, ask instead of assuming zero. For a correction replace the old meal contribution rather than adding again; ask if that contribution is unknown. ' +
+  'After a conflict or uncertain result, read and review the current day before any retry; never retry blindly.';
 type Result = Record<string, unknown>;
 type SessionFormat = 'v1' | 'v2';
 function completeSessionPolicy(
@@ -473,7 +478,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'save_actuals_v2',
-    `Replace DAILY_ACTUALS v2 only after explicit user approval. Read first and provide its revision; preserve all existing information and use explicit planned-session links only. Never infer unknown measurements. Preserve an existing v2 day regardless of date. For new days, use v2 when default_format is v2, or when default_format is v1 and the date is on or after cutover_date. Do not convert a legacy day. ${sessionCutoverGuidance}`,
+    `Replace DAILY_ACTUALS v2 only after explicit user approval. Read first and provide its revision; preserve all existing information and use explicit planned-session links only. Never infer unknown measurements. ${mealGuidance} Preserve an existing v2 day regardless of date. For new days, use v2 when default_format is v2, or when default_format is v1 and the date is on or after cutover_date. Do not convert a legacy day. ${sessionCutoverGuidance}`,
     { actuals: actualsV2, revision: z.int().nonnegative() },
     async ({ actuals, revision }) => {
       await requireSessionFormat('actual', actuals.date, 'v2');
@@ -753,7 +758,7 @@ export function tools(server: McpServer, { api, metric, planner, today, c, sub }
   );
   add(
     'log_write',
-    `Merge reported actuals into a legacy training day. First use log_get and supply its revision; 0 means no entry exists. On conflict read again and review changes. Send only fields that should change. Gym sets cannot be replaced here; use gym_append_sets for additional sets. Optionally import a cycling activity. Existing legacy actuals at or after cutover are read-only and cannot be converted. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; use save_actuals_v2 when default_format is v2 or when default_format is v1 and the date is on/after cutover. ${sessionCutoverGuidance}`,
+    `Merge reported actuals into a legacy training day. First use log_get and supply its revision; 0 means no entry exists. On conflict read again and review changes. Send only fields that should change. ${mealGuidance} Gym sets cannot be replaced here; use gym_append_sets for additional sets. Optionally import a cycling activity. Existing legacy actuals at or after cutover are read-only and cannot be converted. For new days, use v1 only when default_format is v1 and there is no cutover or the date is before it; use save_actuals_v2 when default_format is v2 or when default_format is v1 and the date is on/after cutover. ${sessionCutoverGuidance}`,
     {
       date,
       revision: actualRevision,

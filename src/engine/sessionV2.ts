@@ -10,6 +10,37 @@ export const sessionIdV2 = id;
 const text = z.string().max(4000).nullable();
 const number = z.number().nonnegative().nullable();
 const object = z.record(z.string(), z.unknown()).nullable();
+// MetricCore permits unchanged historical values even when they no longer satisfy validation.
+const historicalNutritionValue = z
+  .unknown()
+  .describe('Existing historical value; preserve unchanged.');
+const nutritionText = z.union([z.string(), z.null(), historicalNutritionValue]);
+const nutritionTotal = z.union([
+  z.number().nonnegative(),
+  z.literal(''),
+  z.null(),
+  historicalNutritionValue,
+]);
+const nutrition = z
+  .looseObject({
+    breakfast_desc: nutritionText.optional().describe('Breakfast description with quantities.'),
+    lunch_desc: nutritionText.optional().describe('Lunch description with quantities.'),
+    dinner_desc: nutritionText.optional().describe('Dinner description with quantities.'),
+    snacks_desc: nutritionText.optional().describe('Snack descriptions with quantities.'),
+    totals_P_g: nutritionTotal
+      .optional()
+      .describe('Estimated total protein for the whole day in grams.'),
+    totals_C_g: nutritionTotal
+      .optional()
+      .describe('Estimated total carbohydrates for the whole day in grams.'),
+    totals_F_g: nutritionTotal
+      .optional()
+      .describe('Estimated total fat for the whole day in grams.'),
+    totals_kcal: nutritionTotal
+      .optional()
+      .describe('Estimated total energy for the whole day in kcal.'),
+  })
+  .nullable();
 const load = z
   .strictObject({
     value: number.optional(),
@@ -133,7 +164,7 @@ export const actualsV2 = z.strictObject({
   date: z.iso.date(),
   sessions: z.array(actualSessionV2).max(50),
   observations: object.optional(),
-  nutrition: object.optional(),
+  nutrition: nutrition.optional(),
   supplements: object.optional(),
   notes: text.optional(),
 });
