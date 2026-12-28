@@ -7,6 +7,7 @@ import nock from 'nock';
 import { Intervals } from '../src/adapters/intervals.js';
 import { MetricCore } from '../src/adapters/metriccore.js';
 import { hash } from '../src/store/db.js';
+import { actualSessionV2 } from '../src/engine/sessionV2.js';
 import { workout as workoutSchema } from '../src/engine/workout.js';
 import { zwo } from '../src/engine/zwo.js';
 import { Planner } from '../src/mcp/planner.js';
@@ -51,6 +52,105 @@ const linkedV2WorkoutPlan = {
   sessions: [{ ...v2WorkoutPlan.sessions[0], workout_link: { workout_id: workoutId } }],
 };
 const existingV2Plan = { ...v2WorkoutPlan, date: existingV2Date };
+
+it('validates v2 measured RPE while preserving other measurements', () => {
+  const session = { session_id: 'actual-strength', sport: 'strength', sets: [] };
+  for (const RPE of [0, 5.5, 10]) {
+    const measured = { RPE, extra: { value: 42 } };
+    expect(actualSessionV2.parse({ ...session, measured }).measured).toEqual(measured);
+  }
+  expect(actualSessionV2.parse({ ...session, measured: null }).measured).toBeNull();
+  expect(actualSessionV2.parse(session).measured).toBeUndefined();
+  for (const RPE of [-1, 11, '5']) {
+    expect(actualSessionV2.safeParse({ ...session, measured: { RPE } }).success).toBe(false);
+  }
+});
+
+it('writes and reads a structured gym RPE without replacing existing sets', async () => {
+  const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => token);
+  const api = new Intervals(metric);
+  const server = new McpServer({ name: 'synthetic', version: '1' });
+  tools(server, {
+    metric,
+    api,
+    planner: new Planner('synthetic', api, metric),
+    today: legacyDate,
+    c: config,
+    sub: 'synthetic',
+  });
+  const client = new Client({ name: 'synthetic', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const revision = 'a'.repeat(64);
+  const nextRevision = 'b'.repeat(64);
+  const gym = {
+    done: true,
+    session_type: 'strength',
+    sets: [{ exercise: 'Squat', reps: 8, load: 60 }],
+  };
+  const before = { date: legacyDate, gym };
+  const after = { ...before, gym: { ...gym, RPE: 5.5 } };
+  const page = (data: object, version: string) => ({
+    actuals_write_version: 2,
+    items: [{ id: 42, date: legacyDate, data, revision: version }],
+    pagination: { hasMore: false, nextOffset: null },
+  });
+  const scope = nock(config.METRICCORE_BASE_URL, { reqheaders: authorization })
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAY_PLAN v2'],
+      import_idempotency: true,
+      cutover_date: cutoverDate,
+      default_format: 'v1',
+    })
+    .get('/api/v2/sessions/timeline')
+    .query({ kind: 'actual', from: legacyDate, to: legacyDate, limit: '2', offset: '0' })
+    .reply(200, {
+      kind: 'actual',
+      items: [],
+      pagination: { limit: 2, offset: 0, total: 0, hasMore: false, nextOffset: null },
+    })
+    .get('/api/actuals')
+    .query({ from: legacyDate, to: legacyDate, limit: '2', offset: '0' })
+    .reply(200, page(before, revision))
+    .patch(`/api/actuals/by-date/${legacyDate}`, { changes: { gym: { RPE: 5.5 } }, append: false })
+    .matchHeader('if-match', `"${revision}"`)
+    .reply(200, {
+      date: legacyDate,
+      id: 42,
+      before: { gym: { RPE: null } },
+      after: { gym: { RPE: 5.5 } },
+      revision: nextRevision,
+    })
+    .get('/api/actuals')
+    .query({ from: legacyDate, to: legacyDate, limit: '2', offset: '0' })
+    .reply(200, page(after, nextRevision));
+  try {
+    nock.disableNetConnect();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const saved = await client.callTool({
+      name: 'log_write',
+      arguments: { date: legacyDate, revision, changes: { gym: { RPE: 5.5 } } },
+    });
+    expect(saved.structuredContent).toMatchObject({ after: { gym: { RPE: 5.5 } } });
+    const readback = await client.callTool({ name: 'log_get', arguments: { date: legacyDate } });
+    expect(readback.structuredContent).toMatchObject({
+      item: { data: after },
+      revision: nextRevision,
+    });
+    for (const invalid of [-1, 10.1]) {
+      const result = await client.callTool({
+        name: 'log_write',
+        arguments: { date: legacyDate, revision, changes: { gym: { RPE: invalid } } },
+      });
+      expect(result.isError).toBe(true);
+    }
+    scope.done();
+  } finally {
+    nock.enableNetConnect();
+    await client.close();
+    await server.close();
+  }
+});
 
 it('fails closed when default_format is present but cutover_date is omitted', async () => {
   const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => token);
@@ -691,7 +791,10 @@ it('routes approved v1/v2 day writes and blocks unsafe Intervals scheduling acro
     .reply(200, { day: null, revision: 0 })
     .put(
       `/api/v2/sessions/actuals/${cutoverDate}`,
-      (body: { date: string }) => body.date === cutoverDate,
+      (body: { date: string; sessions?: { measured?: { RPE?: number; extra?: string } }[] }) =>
+        body.date === cutoverDate &&
+        body.sessions?.[0]?.measured?.RPE === 7.5 &&
+        body.sessions?.[0]?.measured?.extra === 'preserved',
     )
     .matchHeader('if-match', '0')
     .reply(200, {
@@ -703,6 +806,7 @@ it('routes approved v1/v2 day writes and blocks unsafe Intervals scheduling acro
             session_id: 'actual-strength',
             sport: 'strength',
             planned_session_id: 'strength',
+            measured: { RPE: 7.5, extra: 'preserved' },
             sets: [
               { set_id: 'set-1', recorded_name: 'Squat', reps: 8, load: { value: 60, unit: 'kg' } },
             ],
@@ -872,6 +976,26 @@ it('routes approved v1/v2 day writes and blocks unsafe Intervals scheduling acro
     });
     expect(approvedWorkoutSync.structuredContent).toMatchObject({ revision: 3 });
 
+    for (const RPE of [-1, 11, '5']) {
+      const invalid = await client.callTool({
+        name: 'save_actuals_v2',
+        arguments: {
+          actuals: {
+            version: 'DAILY_ACTUALS v2',
+            date: cutoverDate,
+            sessions: [
+              { session_id: 'actual-strength', sport: 'strength', measured: { RPE }, sets: [] },
+            ],
+          },
+          revision: 0,
+        },
+      });
+      expect(invalid.isError).toBe(true);
+      expect(invalid.content).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('RPE') })]),
+      );
+    }
+
     await client.callTool({ name: 'get_actuals_v2', arguments: { date: cutoverDate } });
     const actualsSave = await client.callTool({
       name: 'save_actuals_v2',
@@ -884,6 +1008,7 @@ it('routes approved v1/v2 day writes and blocks unsafe Intervals scheduling acro
               session_id: 'actual-strength',
               sport: 'strength',
               planned_session_id: 'strength',
+              measured: { RPE: 7.5, extra: 'preserved' },
               sets: [
                 {
                   set_id: 'set-1',
@@ -898,7 +1023,10 @@ it('routes approved v1/v2 day writes and blocks unsafe Intervals scheduling acro
         revision: 0,
       },
     });
-    expect(actualsSave.structuredContent).toMatchObject({ revision: 1 });
+    expect(actualsSave.structuredContent).toMatchObject({
+      revision: 1,
+      day: { sessions: [{ measured: { RPE: 7.5, extra: 'preserved' } }] },
+    });
 
     const unavailableCutover = await client.callTool({
       name: 'session_capabilities_v2',

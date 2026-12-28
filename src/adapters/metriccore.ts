@@ -121,6 +121,12 @@ export const changes = z.strictObject({
       sets: z.array(gymSet).optional(),
       feels: object.optional(),
       pump_notes: str,
+      RPE: z
+        .number()
+        .min(0)
+        .max(10)
+        .describe('Overall strength session RPE, distinct from set RIR.')
+        .optional(),
     })
     .optional(),
   ride: z
