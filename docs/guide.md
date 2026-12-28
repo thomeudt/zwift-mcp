@@ -249,6 +249,10 @@ confirmed, check both services before retrying.
 Before `log_write` or `gym_append_sets`, read the day with `log_get` and pass
 its `revision` (`"0"` means no day exists). `log_write` merges nested fields
 without silently replacing existing arrays; use `gym_append_sets` to add sets.
+For legacy strength sessions, `changes.gym.RPE` records the overall session
+effort from 0 to 10, independently of set RIR and ride RPE.
+For v2 strength sessions, the corresponding value is `session.measured.RPE`;
+use the revision-checked `save_actuals_v2` workflow.
 Set `ride_from_activity_id` to import ride data into the selected date. Stale
 revisions, duplicate entries and incompatible legacy data fail without a write.
 On an uncertain result, read and review the day before retrying an append.
