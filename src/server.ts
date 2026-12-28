@@ -59,6 +59,7 @@ export function createApp(c: Config, store = new Store(c), oidc = new OIDC(c, st
     });
     next();
   });
+  app.get('/healthz', (_req, res) => res.status(200).end());
   // Only log fixed protocol stages, never request URLs, headers, payloads or tool names.
   app.post('/token', (_req, res, next) => {
     res.once('finish', () =>
