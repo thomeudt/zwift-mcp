@@ -10,6 +10,8 @@ RUN npm run build && npm prune --omit=dev
 FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production
+ARG BUILD_COMMIT=unknown
+ENV BUILD_COMMIT=${BUILD_COMMIT}
 COPY --chown=node:node --from=build /app/node_modules ./node_modules
 COPY --chown=node:node --from=build /app/dist ./dist
 COPY --chown=node:node package.json ./

@@ -70,6 +70,8 @@ module matches the guest architecture.
 
 Copy the project files from the repository root to the VM. Set the SSH target
 to an account with Docker access. The command excludes your local `.env`.
+Note the output of `git rev-parse --short HEAD` on the source checkout for the
+build command below.
 
 ```sh
 TARGET=user@vm
@@ -98,19 +100,22 @@ files to the VM and run the same commands.
 
 ```sh
 docker compose config --quiet
-docker compose up -d --build --wait
+BUILD_COMMIT=abc1234 docker compose up -d --build --wait
 docker compose ps
 docker compose logs --tail 30
 ```
 
-The health check verifies the OAuth challenge from `/mcp`. Back up the volume
-and keys separately. `docker compose down` retains the volume. Adding
+Replace `abc1234` with the short commit hash noted above. Without a build
+argument, the startup log records the commit as `unknown`.
+
+The health check requests `/healthz`, which returns an empty 200 response.
+Back up the volume and keys separately. `docker compose down` retains the volume. Adding
 `--volumes` deletes the stored data.
 
 ## Docker and HTTPS
 
 ```sh
-docker build -t zwift-mcp:local .
+docker build --build-arg BUILD_COMMIT="$(git rev-parse --short HEAD)" -t zwift-mcp:local .
 docker run -d --name zwift-mcp --restart unless-stopped \
   --env-file .env -p 127.0.0.1:8080:8080 \
   -v zwift-mcp-data:/app/data zwift-mcp:local
@@ -132,7 +137,7 @@ Configure the proxy to overwrite incoming forwarding headers and pass through
 `Authorization`, `Origin`, and cookies. Keep query strings, headers, and request
 bodies out of access logs. This Caddyfile example runs on the Docker host.
 
-All `/mcp` requests, including failed authentication and health checks, are
+All `/mcp` requests, including failed authentication, are
 limited to 120 per minute per client IP before authentication. Excess requests
 receive HTTP 429 with `Retry-After`. Limits are local to each server process;
 shared client IPs share a quota. Restrict direct access to the server and use

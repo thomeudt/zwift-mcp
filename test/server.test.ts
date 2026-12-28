@@ -25,6 +25,45 @@ const discovery = {
   id_token_signing_alg_values_supported: ['RS256'],
 };
 
+it('serves an empty, unlogged health check and still logs MCP authentication failures', async () => {
+  const db = new Store(config);
+  const { app, logger } = createApp(config, db);
+  const info = vi.spyOn(logger, 'info');
+  const warn = vi.spyOn(logger, 'warn');
+  const error = vi.spyOn(logger, 'error');
+  const listener = app.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const address = listener.address();
+  if (!address || typeof address === 'string') throw Error();
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    const health = await fetch(base + '/healthz');
+    expect(health.status).toBe(200);
+    expect(await health.text()).toBe('');
+    expect(info).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+
+    const rejected = await fetch(base + '/mcp', {
+      headers: { authorization: 'Bearer private-test-token' },
+    });
+    expect(rejected.status).toBe(401);
+    expect(info).toHaveBeenCalledWith(
+      { stage: 'mcp', status: 401, hasAuthorization: true },
+      'Connector handshake',
+    );
+    expect(JSON.stringify(info.mock.calls)).not.toContain('private-test-token');
+  } finally {
+    info.mockRestore();
+    warn.mockRestore();
+    error.mockRestore();
+    await new Promise<void>((resolve, reject) =>
+      listener.close((closeError) => (closeError ? reject(closeError) : resolve())),
+    );
+    db.db.close();
+  }
+});
+
 it('rate limits MCP requests by client IP before bearer authentication', async () => {
   const db = new Store(config);
   const { app } = createApp(config, db);
