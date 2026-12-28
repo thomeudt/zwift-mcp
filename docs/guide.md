@@ -259,9 +259,25 @@ On an uncertain result, read and review the day before retrying an append.
 Update MetricCore first in any separately approved rollout; older MCP clients
 cannot write actuals to the new backend, and this MCP rejects an older backend.
 
+### Log a meal
+
+Use the optional `log_meal` prompt, or ask for example: “I had a bowl of
+yogurt and fruit for breakfast. Can I share a photo to estimate and log it?”
+In an AI app that supports images, share a meal photo; for packaged food,
+include the nutrition table and the amount eaten. Otherwise describe the food
+and quantities. Review the estimated foods, amounts, macros, calories, and
+previous and proposed daily totals before explicitly approving a save.
+Estimates can be wrong, especially for oils, sauces, or hidden ingredients.
+
+The AI app provider processes the photo; this MCP server does not process or
+receive the image. Existing meal descriptions and other records are retained.
+If a previous meal has no known totals, or a correction has no known old
+contribution, supply that information rather than assuming zero. After a
+conflict or uncertain save, reread the day before deciding what to do next.
+
 Clients that support MCP resources can read `zwift://athlete/zones`,
 `zwift://workouts/{id}.zwo`, and `zwift://plan/week`. The available prompts are
-`z2_session`, `post_ride`, and `weekly_review`.
+`planning_interview`, `log_meal`, `z2_session`, `post_ride`, and `weekly_review`.
 
 ## Daily plans and plan-versus-actual comparison
 
