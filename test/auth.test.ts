@@ -212,6 +212,7 @@ it('validates OIDC state nonce, issuer, audience and scopes; requests MetricCore
   expect(authorization.searchParams.get('scope')?.split(' ')).toEqual(
     expect.arrayContaining(['openid', 'offline_access', 'groups', ...config.METRICCORE_SCOPES]),
   );
+  expect(authorization.searchParams.get('scope')?.split(' ')).not.toContain('health:read');
   const idToken = (
     email?: string,
     tokenNonce = nonce,
@@ -332,6 +333,89 @@ it('validates OIDC state nonce, issuer, audience and scopes; requests MetricCore
   expect(tokenRequest.isDone()).toBe(true);
   expect(store.get('oidc-refresh', user.sub)).toBeDefined();
   store.db.close();
+});
+
+it('requests opt-in health:read on authorization and refresh without health:write', async () => {
+  const healthConfig = {
+    ...config,
+    METRICCORE_SCOPES: [...config.METRICCORE_SCOPES, 'health:read'],
+  };
+  const store = new Store(healthConfig);
+  const user = {
+    sub: 'synthetic-health-sub',
+    issuer: healthConfig.OIDC_ISSUER!,
+    providerSub: 'synthetic-provider-sub',
+  };
+  store.put('oidc-identity', user.sub, user);
+  store.put('oidc-refresh', user.sub, store.seal(user.sub, 'synthetic-refresh'));
+  const oidc = new OIDC(healthConfig, store);
+  nock(healthConfig.OIDC_ISSUER!)
+    .get('/.well-known/openid-configuration')
+    .reply(200, {
+      ...discovery,
+      issuer: healthConfig.OIDC_ISSUER,
+      authorization_endpoint: healthConfig.OIDC_ISSUER + '/authorize',
+      token_endpoint: healthConfig.OIDC_ISSUER + '/token',
+      jwks_uri: healthConfig.OIDC_ISSUER + '/jwks',
+    });
+
+  try {
+    const authorization = new URL(
+      await oidc.authorizationUrl({ state: random(), nonce: random(), challenge: hash(random()) }),
+    );
+    const requestedScopes = authorization.searchParams.get('scope')!.split(' ');
+    expect(requestedScopes).toContain('health:read');
+    expect(requestedScopes).not.toContain('health:write');
+
+    const refreshRequest = (grantedScope: string) =>
+      nock(healthConfig.OIDC_ISSUER!)
+        .post('/token', (body) => {
+          const values = new URLSearchParams(body as string);
+          const scopes = values.get('scope')?.split(/\s+/) ?? [];
+          return (
+            values.get('grant_type') === 'refresh_token' &&
+            values.get('refresh_token') === 'synthetic-refresh' &&
+            scopes.includes('health:read') &&
+            !scopes.includes('health:write')
+          );
+        })
+        .reply(200, {
+          access_token: 'synthetic-health-access',
+          refresh_token: 'synthetic-rotated-refresh',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: grantedScope,
+        });
+    const baseGrantedScope = ['groups', ...healthConfig.METRICCORE_SCOPES]
+      .filter((value) => value !== 'health:read')
+      .join(' ');
+    const deniedHealth = refreshRequest(baseGrantedScope);
+    await expect(
+      oidc.exchange(
+        { grant_type: 'refresh_token', refresh_token: 'synthetic-refresh' },
+        undefined,
+        user.sub,
+      ),
+    ).rejects.toThrow('did not grant the required MetricCore scopes');
+    expect(deniedHealth.isDone()).toBe(true);
+    expect(store.open(user.sub, store.get('oidc-refresh', user.sub)!)).toBe('synthetic-refresh');
+
+    const grantedScope = ['groups', ...healthConfig.METRICCORE_SCOPES].join(' ');
+    const allowedHealth = refreshRequest(grantedScope);
+    expect(
+      await oidc.exchange(
+        { grant_type: 'refresh_token', refresh_token: 'synthetic-refresh' },
+        undefined,
+        user.sub,
+      ),
+    ).toEqual(user);
+    expect(allowedHealth.isDone()).toBe(true);
+    expect(store.open(user.sub, store.get('oidc-refresh', user.sub)!)).toBe(
+      'synthetic-rotated-refresh',
+    );
+  } finally {
+    store.db.close();
+  }
 });
 
 it('refreshes only the MetricCore access token and clears expired upstream authorization', async () => {

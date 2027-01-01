@@ -182,6 +182,14 @@
   lacks that metric or a ride's date cannot be established. Intervals is
   authoritative for imported rides; MetricCore manual observations remain
   separate because activity matching is not established.
+- Health observations are opt-in through the OIDC `health:read` scope and
+  separate per-account MetricCore sharing consent. They are additive,
+  backend-derived summaries from the same coaching-context request; there is
+  no extra request or MCP cache. Historical references omit this section.
+  Unknown fields are stripped by an allowlist, malformed health data is omitted
+  without discarding other coaching data, and missing values mean unknown, not
+  zero. Calendar-day and overnight sleep are separate and must not be added.
+  Partial/stale coverage and source metadata are context, not diagnosis.
 - Strength frequency counts explicitly completed gym sessions in the history
   window. A completed logged set has positive numeric repetitions and a
   nonnegative numeric load. The data does not reliably distinguish warm-up

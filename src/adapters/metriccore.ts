@@ -16,6 +16,7 @@ import {
   type ActualsV2,
   type PlanV2,
 } from '../engine/sessionV2.js';
+import { coachingHealthContextSchema } from '../engine/healthContext.js';
 const str = z.string().optional(),
   num = z.number().optional(),
   bool = z.boolean().optional();
@@ -48,6 +49,7 @@ const coachingContext = z.object({
     }),
   }),
   readiness: object,
+  health: coachingHealthContextSchema.optional(),
   strength: object,
   cycling: z.looseObject({
     planner_ftp: z.object({
@@ -392,14 +394,35 @@ export class MetricCore {
       planning_days: String(planningDays),
       timezone,
     });
-    const result = coachingContext.parse(await this.call('training/coaching-context?' + query));
+    const raw = object.parse(await this.call('training/coaching-context?' + query));
+    const health =
+      raw.health === undefined ? undefined : coachingHealthContextSchema.safeParse(raw.health);
+    const invalidHealth = health !== undefined && !health.success;
+    const sanitized = { ...raw };
+    if (health?.success) sanitized.health = health.data;
+    else if (invalidHealth) {
+      delete sanitized.health;
+      const quality = object.parse(sanitized.data_quality);
+      sanitized.data_quality = {
+        ...quality,
+        limitations: [
+          ...z.array(z.string()).parse(quality.limitations),
+          'Health observations were omitted because the upstream health section was invalid.',
+        ],
+      };
+    }
+    const result = coachingContext.parse(sanitized);
     if (
       result.as_of !== date ||
       result.history.to !== date ||
       result.planning_horizon.from !== date
     )
       throw new PublicError('MetricCore returned an inconsistent coaching context.');
-    return result;
+    return {
+      ...result,
+      healthSectionStatus:
+        raw.health === undefined ? 'omitted' : invalidHealth ? 'invalid' : 'available',
+    } as const;
   }
   masterplan(section?: string, version?: number) {
     const query = new URLSearchParams();

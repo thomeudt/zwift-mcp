@@ -32,6 +32,9 @@ and daily records in MetricCore. The tools enabled by default are available at
    (default: `https://metriccore.cloudfleet.de/api`) and configure the scopes
    listed in `METRICCORE_SCOPES`. The default scopes are
    `metriccore:read metriccore:write intervals:read intervals:write`.
+   Health observations are opt-in: append `health:read` to
+   `METRICCORE_SCOPES` only if you want them available in coaching context.
+   Do not grant `health:write`; this MCP only reads backend-derived summaries.
    Pocket ID documents this user-delegated API pattern in its
    [API guide](https://pocket-id.org/docs/guides/apis).
 5. Connect each user's Intervals account in MetricCore. The Intervals API key
@@ -39,6 +42,10 @@ and daily records in MetricCore. The tools enabled by default are available at
    credential or fallback. MetricCore must proxy Intervals operations and
    authorize them from the delegated token. See the proposed endpoint and
    token contract in [MetricCore delegation requirements](metriccore-delegation-contract.md).
+   For health observations, each user must also enable health sharing in
+   MetricCore and synchronize a supported health source. After changing scopes,
+   rebuild/restart MCP and reauthorize the connector so its access and refresh
+   grants include `health:read`; do not delete the MCP database to do this.
 6. Google remains as a transitional identity option using
    `AUTH_PROVIDER=google`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`, with
    `<BASE>/oauth/google/callback` registered and `ALLOWED_EMAILS` configured.
@@ -465,6 +472,24 @@ training-specific joint feedback.
 Run `curl -si https://zwift-mcp.example.de/mcp` against your deployment to check the server without signing in.
 The `X-MetricCore-Morning-Check` header lists the three keys. Refresh the
 connected client's tool list and inspect the `log_write` schema.
+
+### Health observations in coaching context
+
+`get_coaching_context` may include aggregate health observations only when
+`health:read` is configured and the authenticated user has enabled sharing in
+MetricCore. MetricCore remains responsible for source consent, synchronization,
+aggregation, and account isolation. The MCP makes no separate health request
+and does not cache health observations. A historical reference date omits the
+health section because the backend does not provide historical health snapshots.
+
+The optional section contains only allowlisted daily summaries: SDNN HRV,
+resting heart rate, respiratory rate, body mass, and separately labeled
+calendar-day or overnight sleep windows. It includes source and coverage
+metadata needed to interpret derived values, but not raw observations or
+external observation IDs. Do not add the two sleep windows together. Missing
+values mean unknown, not zero; partial and stale observations are identified,
+and wearable measurements complement rather than replace subjective readiness.
+These summaries are not medical diagnoses.
 
 ## Masterplan
 
