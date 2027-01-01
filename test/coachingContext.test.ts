@@ -108,9 +108,9 @@ it('preserves explicit v2 sessions and compares provider events by identity, not
   server.done();
 });
 
-function clients() {
-  const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => 'synthetic');
-  return { metric, api: new Intervals(metric), c: config };
+function clients(c = config) {
+  const metric = new MetricCore(c.METRICCORE_BASE_URL, async () => 'synthetic');
+  return { metric, api: new Intervals(metric), c };
 }
 afterEach(() => {
   nock.cleanAll();
@@ -310,4 +310,137 @@ it('uses the requested timezone for the default date across midnight', async () 
     timezone: 'America/Los_Angeles',
   });
   expect(result.reference.date).toBe(date);
+});
+
+it('preserves authorized health separately when Intervals is disconnected', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-03-15T20:00:00Z'));
+  const healthConfig = {
+    ...config,
+    METRICCORE_SCOPES: [...config.METRICCORE_SCOPES, 'health:read'],
+  };
+  const health = {
+    sharing_enabled: true as const,
+    providers: [
+      {
+        provider: 'apple_health',
+        timezone: input.timezone,
+        items: [
+          {
+            date,
+            timezone: input.timezone,
+            measurements: [
+              {
+                metric: 'hrv_sdnn',
+                value: 48,
+                unit: 'ms',
+                aggregation_method: 'median',
+                observation_count: 2,
+                sources: [{ name: 'Apple Watch', bundle_identifier: 'example.bundle' }],
+                coverage: 'complete',
+                latest_measurement_at: `${date}T05:30:00Z`,
+                missing: false,
+                stale: false,
+              },
+            ],
+            missing: ['sleep_analysis'],
+            stale: [],
+          },
+        ],
+      },
+    ],
+  };
+  const server = nock(config.METRICCORE_BASE_URL)
+    .get('/api/training/coaching-context')
+    .query(true)
+    .reply(200, {
+      ...base,
+      readiness: {
+        ...base.readiness,
+        sleep_h: { value: 6, date, age_days: 0, source: 'manual' },
+        recent_weights: [{ value: 79, date, source: 'manual' }],
+        energy: { value: 'good', date },
+      },
+      health,
+    })
+    .get('/api/integrations/intervals/config')
+    .times(4)
+    .reply(200, { connected: false });
+
+  const result = await getCoachingContext(clients(healthConfig), input);
+  expect(result.health).toEqual(health);
+  expect(result.readiness).toMatchObject({
+    sleep_h: { value: 6, source: 'manual' },
+    recent_weights: [{ value: 79, source: 'manual' }],
+    energy: { value: 'good' },
+  });
+  expect(result.data_quality.health).toEqual({
+    status: 'current_observations',
+    has_current_observations: true,
+    has_partial_observations: false,
+    has_stale_observations: false,
+  });
+  expect(result.data_quality.unavailable_sources).toHaveLength(4);
+  expect(server.isDone()).toBe(true);
+});
+
+it('does not infer consent or fetch historical health when the backend omits it', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-03-16T00:30:00Z'));
+  const healthConfig = {
+    ...config,
+    METRICCORE_SCOPES: [...config.METRICCORE_SCOPES, 'health:read'],
+  };
+  const historicalDate = '2026-03-14';
+  const server = nock(config.METRICCORE_BASE_URL)
+    .get('/api/training/coaching-context')
+    .query({
+      date: historicalDate,
+      history_days: '28',
+      planning_days: '7',
+      timezone: input.timezone,
+    })
+    .reply(200, {
+      ...base,
+      as_of: historicalDate,
+      history: { ...base.history, to: historicalDate },
+      planning_horizon: { ...base.planning_horizon, from: historicalDate },
+    })
+    .get('/api/integrations/intervals/config')
+    .times(4)
+    .reply(200, { connected: false });
+  const result = await getCoachingContext(clients(healthConfig), {
+    ...input,
+    date: historicalDate,
+  });
+  expect(result).not.toHaveProperty('health');
+  expect(result.data_quality.health).toMatchObject({
+    status: 'historical_reference_not_included',
+    has_current_observations: false,
+    has_partial_observations: false,
+    has_stale_observations: false,
+  });
+  expect(server.isDone()).toBe(true);
+});
+
+it('distinguishes local opt-out and unspecified backend availability without inventing health data', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-03-15T20:00:00Z'));
+  const server = nock(config.METRICCORE_BASE_URL)
+    .get('/api/training/coaching-context')
+    .query(true)
+    .reply(200, {
+      ...base,
+      health: {
+        sharing_enabled: true,
+        providers: [{ provider: 'apple_health', timezone: input.timezone, items: [] }],
+      },
+    })
+    .get('/api/integrations/intervals/config')
+    .times(4)
+    .reply(200, { connected: false });
+  const result = await getCoachingContext(clients(), input);
+  expect(result).not.toHaveProperty('health');
+  expect(result.data_quality.health.status).toBe('not_configured');
+  expect(server.isDone()).toBe(true);
 });

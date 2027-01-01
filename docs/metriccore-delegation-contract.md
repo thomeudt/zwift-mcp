@@ -27,6 +27,9 @@ Intervals profile/event/activity reads, and `intervals:write` for workout
 schedule/delete and FTP changes. MetricCore must enforce the corresponding
 scope on each route; do not treat the mere presence of a valid bearer token as
 permission for every method.
+`health:read` is a separate, optional grant for aggregate health observations
+in coaching context. It is not in the default scope list, and this MCP has no
+health write operation.
 
 The token and refresh-token requests repeat the same resource. The OIDC ID token
 is validated for exact issuer, client audience, expiry, issued-at, subject,
@@ -122,6 +125,34 @@ The proxy operations called after the config check are:
 `Event`, `Activity`, `Profile`, and `Lap` fields are the normalized Intervals
 fields validated by `src/adapters/intervals.ts`; extra backend fields are
 ignored by MCP.
+
+## Coaching health observations
+
+Health observations are an optional additive section in
+`GET /api/training/coaching-context`, not a second API request. MetricCore must
+return it only for a valid delegated token with `health:read`, enabled
+per-account health sharing, and a current reference date. Historical references
+omit the section. The user must separately grant provider/source consent and
+complete synchronization in MetricCore. MCP must not infer consent from an
+absent section.
+The currently referenced MetricCore OpenAPI document does not yet describe
+this optional response section; verify the deployed backend against this
+contract before enabling the scope for users.
+
+MCP validates and forwards only the allowlisted derived contract in
+`src/engine/healthContext.ts`: daily SDNN HRV, resting heart rate, respiratory
+rate, body mass, and sleep windows with units, aggregation method, observation
+count, source metadata, timestamps, coverage, missing, and stale indicators.
+Calendar-day and overnight sleep are separate windows and must not be summed.
+Raw observations, external IDs, sync epochs, and arbitrary provider fields are
+not part of the MCP response. An invalid optional health section is discarded
+without dropping otherwise valid coaching context. Missing measurements remain
+unknown rather than becoming zero, and this data does not establish a medical
+diagnosis.
+
+Adding `health:read` requires a new user authorization/refresh-token grant.
+Operators must rebuild or restart MCP after changing `METRICCORE_SCOPES` and
+have users reauthorize; deleting the MCP database is not required.
 
 All routes return JSON objects, including successful deletes. Errors must not
 include credentials. `404` for an unlinked integration should not silently
