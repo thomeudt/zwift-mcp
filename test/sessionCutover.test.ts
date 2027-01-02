@@ -7,7 +7,7 @@ import nock from 'nock';
 import { Intervals } from '../src/adapters/intervals.js';
 import { MetricCore } from '../src/adapters/metriccore.js';
 import { hash } from '../src/store/db.js';
-import { actualSessionV2 } from '../src/engine/sessionV2.js';
+import { actualsV2, actualSessionV2, planV2 } from '../src/engine/sessionV2.js';
 import { workout as workoutSchema } from '../src/engine/workout.js';
 import { zwo } from '../src/engine/zwo.js';
 import { Planner } from '../src/mcp/planner.js';
@@ -63,6 +63,236 @@ it('validates v2 measured RPE while preserving other measurements', () => {
   expect(actualSessionV2.parse(session).measured).toBeUndefined();
   for (const RPE of [-1, 11, '5']) {
     expect(actualSessionV2.safeParse({ ...session, measured: { RPE } }).success).toBe(false);
+  }
+});
+
+it('validates optional RIR bounds on actual sets only', () => {
+  const set = { set_id: 'set-1', recorded_name: 'Synthetic press', rir: 4 };
+  const session = { session_id: 'strength', sport: 'strength', sets: [set] };
+  for (const flag of [true, false]) {
+    expect(
+      actualSessionV2.parse({ ...session, sets: [{ ...set, rir_at_least: flag }] }).sets[0],
+    ).toEqual({ ...set, rir_at_least: flag });
+    for (const rir of [null, undefined]) {
+      const result = actualSessionV2.safeParse({
+        ...session,
+        sets: [{ ...set, rir, rir_at_least: flag }],
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.message).toContain('requires a numeric rir');
+    }
+  }
+  expect(actualSessionV2.parse(session).sets[0]).toEqual(set);
+  expect(
+    actualSessionV2.parse({ ...session, sets: [{ ...set, rir: null }] }).sets[0]?.rir,
+  ).toBeNull();
+  expect(
+    planV2.safeParse({
+      ...v2WorkoutPlan,
+      sessions: [
+        {
+          ...v2WorkoutPlan.sessions[0],
+          exercises: [
+            {
+              recorded_name: 'Synthetic press',
+              sets: [{ type: 'working', count: 1, rir: 4, rir_at_least: true }],
+            },
+          ],
+        },
+      ],
+    }).success,
+  ).toBe(false);
+});
+
+it('round-trips bounded RIR and clears only copied flags when RIR changes', async () => {
+  let day = actualsV2.parse({
+    version: 'DAILY_ACTUALS v2',
+    date: cutoverDate,
+    sessions: [
+      {
+        session_id: 'strength',
+        sport: 'strength',
+        sets: [
+          { set_id: 'bounded', recorded_name: 'Synthetic press', rir: 4, rir_at_least: true },
+          { set_id: 'exact', recorded_name: 'Synthetic row', rir: 4, rir_at_least: false },
+          { set_id: 'older', recorded_name: 'Synthetic squat', rir: 4 },
+        ],
+      },
+    ],
+  });
+  let revision = 1;
+  const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => token);
+  const api = new Intervals(metric);
+  const server = new McpServer({ name: 'synthetic', version: '1' });
+  tools(server, {
+    metric,
+    api,
+    planner: new Planner('synthetic', api, metric),
+    today: cutoverDate,
+    c: config,
+    sub: 'synthetic',
+  });
+  const client = new Client({ name: 'synthetic', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const scope = nock(config.METRICCORE_BASE_URL, { reqheaders: authorization })
+    .persist()
+    .get('/api/v2/sessions/capabilities')
+    .reply(200, {
+      versions: ['DAILY_ACTUALS v2'],
+      import_idempotency: true,
+      cutover_date: cutoverDate,
+      default_format: 'v2',
+      write_operations: { actual: 'approved', import: 'approved' },
+    })
+    .get('/api/v2/sessions/timeline')
+    .query(true)
+    .reply(() => [
+      200,
+      {
+        kind: 'actual',
+        items: [{ source: 'v2', date: cutoverDate, legacy_id: null, revision, data: day }],
+        pagination: { limit: 2, offset: 0, total: 1, hasMore: false, nextOffset: null },
+      },
+    ])
+    .get(`/api/v2/sessions/actuals/${cutoverDate}`)
+    .reply(() => [200, { day, revision }])
+    .put(`/api/v2/sessions/actuals/${cutoverDate}`)
+    .matchHeader('if-match', (value) => value === String(revision))
+    .reply(async (request: Request) => {
+      day = actualsV2.parse(await request.json());
+      revision++;
+      return [200, { day, revision }];
+    })
+    .post('/api/v2/sessions/actuals/import')
+    .reply(async (request: Request) => {
+      const imported = (await request.json()) as { session: unknown };
+      return [
+        200,
+        {
+          day: { ...day, sessions: [actualSessionV2.parse(imported.session)] },
+          revision,
+          imported: true,
+        },
+      ];
+    });
+  try {
+    nock.disableNetConnect();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const listed = (await client.listTools()).tools;
+    expect(listed.find((tool) => tool.name === 'save_actuals_v2')?.description).toContain(
+      'explicit_rir_flag_set_ids',
+    );
+    const invalid = structuredClone(day);
+    invalid.sessions[0]!.sets[0]!.rir = null;
+    const invalidResult = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: invalid, revision },
+    });
+    expect(invalidResult.isError).toBe(true);
+    expect(invalidResult.content).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: expect.stringContaining('requires a numeric rir') }),
+      ]),
+    );
+    const read = await client.callTool({
+      name: 'get_actuals_v2',
+      arguments: { date: cutoverDate },
+    });
+    expect(read.structuredContent).toMatchObject({ day });
+    expect(read.content).toEqual(
+      expect.arrayContaining([expect.objectContaining({ text: 'Set bounded: RIR 4+' })]),
+    );
+    const timeline = await client.callTool({
+      name: 'get_session_timeline_v2',
+      arguments: { kind: 'actual', from: cutoverDate, to: cutoverDate, limit: 2, offset: 0 },
+    });
+    expect(timeline.structuredContent).toMatchObject({ items: [{ data: day }] });
+    expect(await metric.importSession(cutoverDate, day.sessions[0]!)).toMatchObject({
+      day: { sessions: [{ sets: day.sessions[0]?.sets }] },
+    });
+    const imported = await client.callTool({
+      name: 'import_activity_v2',
+      arguments: { date: cutoverDate, session: day.sessions[0] },
+    });
+    expect(imported.structuredContent).toMatchObject({
+      day: { sessions: [{ sets: day.sessions[0]?.sets }] },
+    });
+
+    const unrelated = structuredClone(day);
+    unrelated.notes = 'Only notes changed';
+    const saved = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: unrelated, revision },
+    });
+    expect(saved.isError).not.toBe(true);
+    expect(day.sessions[0]?.sets).toEqual(unrelated.sessions[0]?.sets);
+
+    const changed = structuredClone(day);
+    changed.sessions[0]!.sets[0]!.rir = 3;
+    const changedResult = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: changed, revision },
+    });
+    expect(changedResult.isError).not.toBe(true);
+    expect(day.sessions[0]?.sets[0]).toEqual({
+      set_id: 'bounded',
+      recorded_name: 'Synthetic press',
+      rir: 3,
+    });
+    expect(day.sessions[0]?.sets[1]?.rir_at_least).toBe(false);
+    expect(day.sessions[0]?.sets[2]).not.toHaveProperty('rir_at_least');
+
+    const explicitlyBounded = structuredClone(day);
+    explicitlyBounded.sessions[0]!.sets[0]!.rir = 2;
+    explicitlyBounded.sessions[0]!.sets[0]!.rir_at_least = true;
+    const explicitResult = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: explicitlyBounded, revision, explicit_rir_flag_set_ids: ['bounded'] },
+    });
+    expect(explicitResult.isError).not.toBe(true);
+    expect(day.sessions[0]?.sets[0]).toMatchObject({ rir: 2, rir_at_least: true });
+
+    const stale = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: explicitlyBounded, revision: revision - 1 },
+    });
+    expect(stale.structuredContent).toMatchObject({ error: expect.stringContaining('changed') });
+    expect(revision).toBe(4);
+    const invalidExplicit = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: explicitlyBounded, revision, explicit_rir_flag_set_ids: ['missing'] },
+    });
+    expect(invalidExplicit.structuredContent).toMatchObject({
+      error: expect.stringContaining('must identify a set'),
+    });
+    expect(revision).toBe(4);
+    const changedExact = structuredClone(day);
+    changedExact.sessions[0]!.sets[1]!.rir = 3;
+    const changedExactResult = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: changedExact, revision },
+    });
+    expect(changedExactResult.isError).not.toBe(true);
+    expect(day.sessions[0]?.sets[1]).toEqual({
+      set_id: 'exact',
+      recorded_name: 'Synthetic row',
+      rir: 3,
+    });
+    const explicitFalse = structuredClone(day);
+    explicitFalse.sessions[0]!.sets[1]!.rir = 2;
+    explicitFalse.sessions[0]!.sets[1]!.rir_at_least = false;
+    const explicitFalseResult = await client.callTool({
+      name: 'save_actuals_v2',
+      arguments: { actuals: explicitFalse, revision, explicit_rir_flag_set_ids: ['exact'] },
+    });
+    expect(explicitFalseResult.isError).not.toBe(true);
+    expect(day.sessions[0]?.sets[1]).toMatchObject({ rir: 2, rir_at_least: false });
+  } finally {
+    scope.persist(false);
+    nock.cleanAll();
+    nock.enableNetConnect();
+    await client.close();
+    await server.close();
   }
 });
 
