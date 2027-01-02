@@ -129,6 +129,10 @@ const activityMetric = z.object({
   excluded_sample_count: count,
   sources: z.array(source).optional(),
   aggregation_method: z.literal('single_source_non_overlapping_intervals'),
+  period_status: z.enum(['completed', 'so_far', 'future']).optional(),
+  value_semantics: z.enum(['recorded_amount', 'missing', 'so_far', 'future']).optional(),
+  source_category: z.enum(['watch', 'phone', 'other']).nullable().optional(),
+  measurement_count: count.optional(),
 });
 const activity = z.object({
   steps_total: activityMetric.extend({ unit: z.literal('count') }),

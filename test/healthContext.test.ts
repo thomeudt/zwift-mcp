@@ -111,6 +111,10 @@ it('validates per-metric activity units rather than accepting another supported 
     excluded_sample_count: 0,
     sources: [source],
     aggregation_method: 'single_source_non_overlapping_intervals',
+    period_status: 'completed',
+    value_semantics: 'recorded_amount',
+    source_category: 'watch',
+    measurement_count: 1,
   };
   const activity = {
     steps_total: item,
@@ -124,6 +128,14 @@ it('validates per-metric activity units rather than accepting another supported 
     providers: [{ provider: 'apple_health', timezone: 'UTC', items: [], activity }],
   };
   expect(coachingHealthContextSchema.safeParse(context).success).toBe(true);
+  expect(
+    coachingHealthContextSchema.parse(context).providers[0]?.activity?.steps_total,
+  ).toMatchObject({
+    period_status: 'completed',
+    value_semantics: 'recorded_amount',
+    source_category: 'watch',
+    measurement_count: 1,
+  });
   const wrong = { ...activity, steps_total: { ...item, unit: 'kcal' } };
   expect(
     coachingHealthContextSchema.safeParse({
