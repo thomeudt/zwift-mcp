@@ -19,6 +19,45 @@ vi.mock('@modelcontextprotocol/ext-apps', () => ({
 
 const planFixture = JSON.parse(readFileSync('test/fixtures/day-plan.json', 'utf8'));
 const wait = () => new Promise((resolve) => setTimeout(resolve, 0));
+const v2Exercise = (name, id, value = 60) => ({
+  ...(id ? { exercise_id: id } : {}),
+  recorded_name: name,
+  sets: [
+    {
+      type: 'working',
+      count: 3,
+      reps: { min: 6, max: 8 },
+      load: { value, unit: 'kg' },
+      rir: 2,
+    },
+  ],
+});
+const v2Session = (exercises) => ({
+  session_id: 'strength',
+  sport: 'gym',
+  objective: 'Unterkörper',
+  exercises,
+});
+const v2Plan = (sessions, date = '2027-01-02') => ({
+  version: 'DAY_PLAN v2',
+  date,
+  status: 'planned',
+  sessions,
+});
+async function openV2(proposal, current = { plan: null, revision: 0 }) {
+  await import('../src/ui/approval.ts');
+  mock.instance.callServerTool.mockResolvedValue({
+    structuredContent: { day: current.plan, revision: current.revision },
+  });
+  mock.instance.ontoolresult({
+    structuredContent: {
+      proposal,
+      current: { plan: current.plan, revision: current.revision },
+      reason: 'Grund für den Vorschlag',
+    },
+  });
+  await wait();
+}
 let dom;
 let document;
 let plan;
@@ -233,15 +272,48 @@ it('recognizes an already saved proposal when reopening', async () => {
   expect(document.body.textContent).toContain('Gespeichert');
   expect(button('Speichern').disabled).toBe(true);
 });
-it('shows complete v2 plans and saves only the approved local revision', async () => {
+it('shows a readable v2 plan and keeps raw data inside closed technical details', async () => {
   const proposal = {
     version: 'DAY_PLAN v2',
-    date: '2026-03-10',
+    date: '2027-01-02',
     status: 'planned',
     sessions: [
-      { session_id: 'p1', sport: '<img src=x>', exercises: [] },
-      { session_id: 'p2', sport: 'cycling', exercises: [] },
+      {
+        session_id: 'p1',
+        sport: 'gym',
+        objective: 'Unterkörper B',
+        exercises: [
+          {
+            exercise_id: 'squat',
+            recorded_name: '<img src=x>',
+            sets: [
+              {
+                type: 'working',
+                count: 3,
+                reps: { min: 6, max: 8 },
+                load: { value: 67.5, unit: 'kg' },
+                rir: 3,
+                tempo: '3-1-1',
+                rest_seconds: 120,
+                legacy_text: 'zusätzlicher Satztext',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        session_id: 'p2',
+        sport: 'cycling',
+        duration_min: 60,
+        intensity: 'locker',
+        objective: 'Grundlage',
+        exercises: [],
+      },
     ],
+    nutrition: { breakfast_desc: 'Haferflocken' },
+    supplements: { creatine: '5 g' },
+    notes: 'Vor dem Training trinken',
+    unrecognized_field: 'muss sichtbar bleiben',
   };
   await import('../src/ui/approval.ts');
   mock.instance.callServerTool.mockImplementation(async ({ name, arguments: args }) =>
@@ -255,8 +327,22 @@ it('shows complete v2 plans and saves only the approved local revision', async (
   await wait();
   expect(document.querySelector('img')).toBeNull();
   expect(document.body.textContent).toContain('<img src=x>');
-  expect(document.body.textContent).toContain('"session_id": "p2"');
-  expect(document.body.textContent).toContain('externe Workouts bleiben unverändert');
+  expect(document.body.textContent).toContain('Samstag, 2. Januar: Unterkörper B und Grundlage');
+  expect(document.body.textContent).toContain('3 × 6–8');
+  expect(document.body.textContent).toContain('67,5 kg');
+  expect(document.body.textContent).toContain('Tempo: 3-1-1');
+  expect(document.body.textContent).toContain('Vor dem Training trinken');
+  expect(document.body.textContent).toContain('5 g');
+  expect(document.body.textContent).toContain('muss sichtbar bleiben');
+  expect(document.body.textContent).toContain('Workouts in Intervals.icu oder Zwift bleiben');
+  expect(document.body.textContent).not.toContain('Tagesplan v2');
+  expect(document.body.textContent).not.toContain('Revision 0');
+  const technical = document.querySelector('details');
+  expect(technical.open).toBe(false);
+  expect(technical.querySelectorAll('pre')[1].textContent).toContain('"session_id": "p2"');
+  const visible = document.body.textContent.replace(technical.textContent, '');
+  expect(visible).not.toContain('"session_id"');
+  expect(visible).not.toContain('Revision');
   button('Speichern').click();
   await wait();
   const writes = mock.instance.callServerTool.mock.calls.filter(
@@ -282,6 +368,110 @@ it('does not retry a v2 save with an uncertain outcome', async () => {
   await wait();
   expect(document.body.textContent).toContain('nicht erneut speichern');
   expect(button('Speichern').disabled).toBe(true);
+});
+
+it('matches v2 exercises by id, highlights changes, additions, removals, and reordering', async () => {
+  const saved = v2Plan([
+    v2Session([
+      v2Exercise('Kniebeuge', 'squat', 60),
+      v2Exercise('Rudern', 'row', 30),
+      v2Exercise('Beinpresse', 'press', 80),
+    ]),
+  ]);
+  const proposal = v2Plan([
+    v2Session([
+      v2Exercise('Rudern', 'row', 30),
+      v2Exercise('Kniebeuge', 'squat', 67.5),
+      v2Exercise('Ausfallschritt', 'lunge', 20),
+    ]),
+  ]);
+  await openV2(proposal, { plan: saved, revision: 4 });
+  expect(document.body.textContent).toContain('geändert');
+  expect(document.body.textContent).toContain('60 kg');
+  expect(document.body.textContent).toContain('67,5 kg');
+  expect(document.body.textContent).toContain('Reihenfolge: 2 1 · geändert');
+  expect(document.body.textContent).toContain('Beinpresse');
+  expect(document.body.textContent).toContain('entfällt');
+  expect(document.body.textContent).toContain('Ausfallschritt');
+  const squatCard = [...document.querySelectorAll('.exercise-card')].find((card) =>
+    card.querySelector('h4').textContent.includes('Kniebeuge'),
+  );
+  const struckSquatValues = [...squatCard.querySelectorAll('del')].map((item) => item.textContent);
+  expect(struckSquatValues).toContain('60 kg');
+  expect(struckSquatValues.some((value) => value.includes('3 × 6–8'))).toBe(false);
+  expect(
+    [...document.querySelectorAll('del')].some((item) => item.textContent.includes('Beinpresse')),
+  ).toBe(true);
+});
+
+it('shows duplicate name matches side by side instead of guessing', async () => {
+  const saved = v2Plan([
+    v2Session([v2Exercise('Rudern', null, 30), v2Exercise('Rudern', null, 35)]),
+  ]);
+  const proposal = v2Plan([
+    v2Session([v2Exercise('Rudern', null, 32), v2Exercise('Rudern', null, 37)]),
+  ]);
+  await openV2(proposal, { plan: saved, revision: 2 });
+  expect(document.body.textContent).toContain('Nicht eindeutig zugeordnet');
+  expect(document.body.textContent).toContain('Bisher');
+  expect(document.body.textContent).toContain('Vorschlag');
+});
+
+it('falls back to an exact exercise name when identifiers do not match', async () => {
+  const saved = v2Plan([v2Session([v2Exercise('Kniebeuge', 'old-id', 60)])]);
+  const proposal = v2Plan([v2Session([v2Exercise('Kniebeuge', 'new-id', 67.5)])]);
+  await openV2(proposal, { plan: saved, revision: 3 });
+  expect(document.body.textContent).toContain('60 kg');
+  expect(document.body.textContent).toContain('67,5 kg');
+  expect(document.body.textContent).toContain('geändert');
+  expect(document.body.textContent).not.toContain('entfällt');
+});
+
+it('shows a cycling-only day and its duration, intensity, and target', async () => {
+  const proposal = v2Plan([
+    {
+      session_id: 'ride',
+      sport: 'cycling',
+      duration_min: 75,
+      intensity: 'locker',
+      objective: 'Grundlagenausdauer',
+      exercises: [],
+    },
+  ]);
+  await openV2(proposal);
+  expect(document.body.textContent).toContain('Rad: Grundlagenausdauer');
+  expect(document.body.textContent).toContain('75 Minuten');
+  expect(document.body.textContent).toContain('locker');
+});
+
+it('renders a rest day without an empty session card', async () => {
+  await openV2(v2Plan([]));
+  expect(document.body.textContent).toContain('Ruhetag');
+  expect(document.querySelector('.session-card')).toBeNull();
+});
+
+it('renders the latest readable plan after a revision conflict', async () => {
+  const proposal = v2Plan([v2Session([v2Exercise('Kniebeuge', 'squat', 67.5)])]);
+  const latest = v2Plan([v2Session([v2Exercise('Kniebeuge', 'squat', 70)])]);
+  await import('../src/ui/approval.ts');
+  mock.instance.callServerTool.mockResolvedValue({
+    structuredContent: { day: latest, revision: 5 },
+  });
+  mock.instance.ontoolresult({
+    structuredContent: {
+      proposal,
+      current: { plan: null, revision: 4 },
+      reason: 'Grund für den Vorschlag',
+    },
+  });
+  await wait();
+  expect(document.body.textContent).toContain('Der Plan wurde inzwischen geändert');
+  expect(document.body.textContent).toContain('Aktueller Stand');
+  expect(document.body.textContent).toContain('70 kg');
+  expect(document.body.textContent).toContain('67,5 kg');
+  expect(
+    document.body.textContent.replace(document.querySelector('details').textContent, ''),
+  ).not.toContain('"session_id"');
 });
 
 it('creates a v2 approval proposal only against the current revision', async () => {

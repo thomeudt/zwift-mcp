@@ -15,6 +15,7 @@ body {
   margin: 0;
   padding: 16px;
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 h1 {
   font-size: 1.25rem;
@@ -85,4 +86,101 @@ footer {
 }
 summary {
   cursor: pointer;
+}
+.plan-comparison {
+  border-top: 1px solid #8794a2;
+  margin-top: 16px;
+  padding-top: 4px;
+}
+.session-card,
+.exercise-card,
+.ambiguous-match,
+.plan-extra {
+  min-width: 0;
+  border: 1px solid #8794a2;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.session-card.gym-session h3 {
+  color: #1768b4;
+}
+.session-card.ride-session h3 {
+  color: #c33b3b;
+}
+:root[data-theme='dark'] .session-card.gym-session h3 {
+  color: #8bc6ff;
+}
+:root[data-theme='dark'] .session-card.ride-session h3 {
+  color: #ff9a9a;
+}
+.exercise-card {
+  margin: 8px 0;
+}
+.exercise-card h4 {
+  margin: 4px 0 8px;
+}
+.exercise-card p,
+.session-card p {
+  margin: 6px 0;
+}
+.prescription-meta {
+  font-size: 0.9rem;
+  opacity: 0.8;
+}
+.comparison-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.comparison-row,
+.prescription-row,
+.detail-diff {
+  overflow-wrap: anywhere;
+}
+.detail-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 0.4fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #8794a266;
+}
+.detail-row > div,
+.detail-list {
+  min-width: 0;
+}
+.detail-diff {
+  display: grid;
+  gap: 6px;
+}
+.detail-diff > div {
+  overflow-wrap: anywhere;
+}
+.old-value {
+  text-decoration: line-through;
+}
+.additional-fields {
+  border-top: 1px solid #8794a266;
+  margin-top: 10px;
+  padding-top: 6px;
+}
+.additional-fields h4,
+.plan-extra h3 {
+  margin: 4px 0 8px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  body {
+    padding: 12px;
+  }
+  .comparison-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
 }
