@@ -50,11 +50,16 @@ it('preserves explicit v2 sessions and compares provider events by identity, not
     ],
   };
   const actual = { date, session_id: 'a1', planned_session_id: 'p1', provider_activity: null };
+  const strength = {
+    session_id: 's1',
+    sets: [{ set_id: 'set-1', recorded_name: 'Synthetic press', rir: 4, rir_at_least: true }],
+  };
   const server = nock(config.METRICCORE_BASE_URL)
     .get('/api/training/coaching-context')
     .query(true)
     .reply(200, {
       ...base,
+      strength: { ...base.strength, v2_sessions: [strength] },
       cycling: { ...base.cycling, v2_sessions: [actual], v2_sessions_truncated: false },
       planning: {
         ...base.planning,
@@ -98,6 +103,7 @@ it('preserves explicit v2 sessions and compares provider events by identity, not
   const result = await getCoachingContext(clients(), input);
   expect(result.planning.actual_sessions_v2).toEqual([actual]);
   expect(result.cycling.v2_sessions).toEqual([actual]);
+  expect(result.strength.v2_sessions).toEqual([strength]);
   expect(result.planning.potential_discrepancies).toEqual(
     expect.arrayContaining([
       { date, event_id: 3, kind: 'external_event_without_explicit_v2_link' },

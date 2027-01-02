@@ -60,7 +60,16 @@ it('advertises the read-only health output and serializes the same safe data in 
       targets: { ftp_w: null, weight_kg: null, body_comp: null },
     },
     readiness: { sleep_h: { value: 6 }, recent_weights: [{ value: 79 }] },
-    strength: { recent_sessions: [], weekly: [] },
+    strength: {
+      recent_sessions: [],
+      weekly: [],
+      v2_sessions: [
+        {
+          session_id: 'strength',
+          sets: [{ set_id: 'set-1', recorded_name: 'Synthetic press', rir: 4, rir_at_least: true }],
+        },
+      ],
+    },
     cycling: {
       planner_ftp: { reference_ftp: null, working_ftp: null, updated_at: null },
       manual_observations: [],
@@ -91,6 +100,8 @@ it('advertises the read-only health output and serializes the same safe data in 
     const listed = (await client.listTools()).tools;
     const tool = listed.find((item) => item.name === 'get_coaching_context');
     expect(tool?.annotations).toMatchObject({ readOnlyHint: true });
+    expect(tool?.description).toContain('daily_series');
+    expect(tool?.description).toContain('RIR 4+');
     expect(tool?.outputSchema?.properties).toHaveProperty('health');
     expect(tool?.inputSchema?.properties).toHaveProperty('health_detail');
     const result = await client.callTool({
@@ -116,6 +127,15 @@ it('advertises the read-only health output and serializes the same safe data in 
     expect(structured.health?.providers[0]?.trends).toBeUndefined();
     expect(structured.data_quality.ignored_health_fields).toBeUndefined();
     expect(text).toEqual(structured);
+    expect(structured.strength.v2_sessions).toEqual([
+      {
+        session_id: 'strength',
+        sets: [{ set_id: 'set-1', recorded_name: 'Synthetic press', rir: 4, rir_at_least: true }],
+      },
+    ]);
+    expect(result.content).toEqual(
+      expect.arrayContaining([expect.objectContaining({ text: 'Set set-1: RIR 4+' })]),
+    );
     expect(structured.data_quality.unavailable_sources).toHaveLength(4);
     expect(JSON.stringify({ structured, text })).not.toContain('raw_healthkit_sample');
 
