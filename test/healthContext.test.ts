@@ -58,6 +58,76 @@ const day = {
   stale: ['sleep_analysis'],
 };
 
+it('forwards allowlisted new body aggregates without raw fields and recognizes aggregate-only coverage', () => {
+  const parsed = coachingHealthContextSchema.parse({
+    sharing_enabled: true,
+    providers: [
+      {
+        provider: 'apple_health',
+        timezone: 'UTC',
+        items: [],
+        body_composition: {
+          body_mass_kg: null,
+          body_fat_percent: 20,
+          resting_heart_rate_bpm: null,
+          heart_rate_recovery_one_minute_bpm: null,
+          raw_sample_uuid: 'private-sample',
+        },
+        data_quality: {
+          sample_counts: {},
+          sources: { body_fat_percent: [{ ...source, raw_sample_uuid: 'private-source-sample' }] },
+          latest_by_metric: { body_fat_percent: '2027-01-02T05:30:00Z' },
+          latest_measurement_at: '2027-01-02T05:30:00Z',
+          sleep_stage_conflict: false,
+          night_has_sleep_intervals: false,
+          stale: false,
+        },
+      },
+    ],
+  });
+
+  expect(parsed.providers[0]?.body_composition?.body_fat_percent).toBe(20);
+  expect(JSON.stringify(parsed)).not.toContain('private-sample');
+  expect(JSON.stringify(parsed)).not.toContain('private-source-sample');
+  expect(parsed.providers[0]?.data_quality?.sources?.body_fat_percent).toEqual([source]);
+  expect(parsed.providers[0]?.data_quality?.latest_by_metric?.body_fat_percent).toBe(
+    '2027-01-02T05:30:00Z',
+  );
+  expect(healthContextState(parsed, true, false, false).status).toBe('current_observations');
+});
+
+it('validates per-metric activity units rather than accepting another supported unit', () => {
+  const item = {
+    value: null,
+    observed_value: 30,
+    unit: 'count',
+    coverage: 'partial',
+    captured_interval_fraction: 0.1,
+    sample_count: 1,
+    excluded_sample_count: 0,
+    sources: [source],
+    aggregation_method: 'single_source_non_overlapping_intervals',
+  };
+  const activity = {
+    steps_total: item,
+    flights_climbed: item,
+    active_energy_kcal: { ...item, unit: 'kcal' },
+    basal_energy_kcal: { ...item, unit: 'kcal' },
+    walking_running_distance_m: { ...item, unit: 'm' },
+  };
+  const context = {
+    sharing_enabled: true,
+    providers: [{ provider: 'apple_health', timezone: 'UTC', items: [], activity }],
+  };
+  expect(coachingHealthContextSchema.safeParse(context).success).toBe(true);
+  const wrong = { ...activity, steps_total: { ...item, unit: 'kcal' } };
+  expect(
+    coachingHealthContextSchema.safeParse({
+      ...context,
+      providers: [{ ...context.providers[0], activity: wrong }],
+    }).success,
+  ).toBe(false);
+});
 it('preserves supported measurements, sleep windows, providers and quality fields', () => {
   const parsed = coachingHealthContextSchema.parse({
     sharing_enabled: true,
