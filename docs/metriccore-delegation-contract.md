@@ -136,6 +136,25 @@ values and reference/quality metadata, strips raw and unallowlisted fields, and
 never calculates a second baseline or activity total. The same `health:read`,
 current-reference and independent coaching-sharing gates apply.
 
+`get_coaching_context` returns `daily_series` first: one date-ordered row per
+requested day, up to 90 days, with subjective reports and authorized health
+aggregates aligned by date. Missing values stay null. The default
+`health_detail: "summary"` includes the series, latest night, today's activity
+so far, usual ranges and data quality; `health_detail: "full"` adds health
+sources, daily items and trends. Health columns are removed unless the caller
+has the current-date health sharing and `health:read` gates. Older MetricCore
+servers without `daily_series` remain supported. Invalid series data is omitted
+without discarding the rest of the context, and reported in `data_quality`.
+Unknown health-field names are reported in `data_quality.ignored_health_fields`
+without forwarding their values.
+
+The table adds Intervals `ride_load` when activity data is available. Potential
+duplicate rides are collapsed if their starts are within two minutes and their
+moving durations differ by no more than the greater of 60 seconds or 2%; the
+date is marked in the series and `data_quality.duplicate_ride_dates`. Missing
+or ambiguous timestamps make the daily load unknown. A failed Intervals request
+leaves `ride_load` null.
+
 References use prior 7/14/28 local days, excluding today, with explicit minimum
 coverage and median/MAD. Wrist temperature is not core temperature; HRV is SDNN.
 Partial activity exposes recorded intervals, not a claim of low activity or an
@@ -143,6 +162,12 @@ exact whole-day total. Keep cycling, strength, recovery and lifestyle separate;
 do not add overlapping activity/training energy, create a readiness score or
 issue automatic training clearance. Individual sleep goals are configured in
 MetricCore, not inferred by MCP.
+
+Compare subjective reports with measurements without preferring one when they
+disagree. Describe patterns only after about 14 shared days and state the
+number of days; association is not causation. Sleep stages and individual
+nights are rough estimates and alone are not a reason to change training.
+Active energy includes training and must not be added to training load.
 
 Deploy the approved backend first, then MCP. No production identity settings or
 deployment are changed by this increment; existing tokens without `health:read`

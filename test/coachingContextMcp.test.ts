@@ -92,6 +92,7 @@ it('advertises the read-only health output and serializes the same safe data in 
     const tool = listed.find((item) => item.name === 'get_coaching_context');
     expect(tool?.annotations).toMatchObject({ readOnlyHint: true });
     expect(tool?.outputSchema?.properties).toHaveProperty('health');
+    expect(tool?.inputSchema?.properties).toHaveProperty('health_detail');
     const result = await client.callTool({
       name: 'get_coaching_context',
       arguments: { date, history_days: 28, planning_days: 7, timezone: 'Europe/Berlin' },
@@ -111,10 +112,26 @@ it('advertises the read-only health output and serializes the same safe data in 
       : undefined;
     expect(textBlock).toBeDefined();
     const text = JSON.parse(textBlock!.text);
-    expect(structured.health).toEqual(health);
+    expect(structured.health?.providers[0]).not.toHaveProperty('items');
+    expect(structured.health?.providers[0]?.trends).toBeUndefined();
+    expect(structured.data_quality.ignored_health_fields).toBeUndefined();
     expect(text).toEqual(structured);
     expect(structured.data_quality.unavailable_sources).toHaveLength(4);
     expect(JSON.stringify({ structured, text })).not.toContain('raw_healthkit_sample');
+
+    const fullResult = await client.callTool({
+      name: 'get_coaching_context',
+      arguments: {
+        date,
+        history_days: 28,
+        planning_days: 7,
+        timezone: 'Europe/Berlin',
+        health_detail: 'full',
+      },
+    });
+    expect(fullResult.isError).not.toBe(true);
+    const fullStructured = coachingContextOutput.parse(fullResult.structuredContent);
+    expect(fullStructured.health).toEqual(health);
   } finally {
     await client.close();
     await server.close();
