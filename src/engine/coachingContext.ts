@@ -189,6 +189,7 @@ function addRideSeries(
   series: z.infer<typeof dailySeriesSchema>,
   activities: { date: string; item: Activity }[] | null,
   duplicateDates: Set<string> | null,
+  missingTimestamps: number,
 ) {
   const generatedKeys = new Set(['ride_load', 'ride_load_duplicate_detected']);
   const keptColumns = series.columns
@@ -211,7 +212,7 @@ function addRideSeries(
     const rides = byDate.get(date) ?? [];
     const loads = rides.map((ride) => nonnegative(ride.icu_training_load));
     const rideLoad =
-      activities === null
+      activities === null || missingTimestamps > 0
         ? null
         : rides.length === 0
           ? 0
@@ -513,7 +514,7 @@ export async function getCoachingContext(
     core.value.healthSectionStatus === 'invalid',
   );
   const detailedDailySeries = core.value.daily_series
-    ? addRideSeries(core.value.daily_series, activities, duplicateRideDates)
+    ? addRideSeries(core.value.daily_series, activities, duplicateRideDates, missingTimestamps)
     : undefined;
   const dailySeries =
     detailedDailySeries && health
