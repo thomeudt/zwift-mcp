@@ -152,6 +152,7 @@ const baselineMetric = z.enum([
   'total_sleep_minutes',
   'sleep_midpoint_minutes',
   'steps_total',
+  'active_energy_kcal',
   'body_mass_kg',
 ]);
 const baseline = z.object({

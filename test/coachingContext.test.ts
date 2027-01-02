@@ -535,6 +535,12 @@ it('defaults to a compact health summary with the complete daily series', async 
             usual_status: 'within',
             valid_days: 22,
           },
+          active_energy_kcal: {
+            usual_low: 350,
+            usual_high: 510,
+            usual_status: 'within',
+            valid_days: 21,
+          },
         },
         trends: [
           {
@@ -661,6 +667,7 @@ it('defaults to a compact health summary with the complete daily series', async 
   const provider = summary.health?.providers[0];
   expect(provider?.sleep?.total_sleep_minutes).toBe(451);
   expect(provider?.usual?.total_sleep_minutes?.valid_days).toBe(22);
+  expect(provider?.usual?.active_energy_kcal?.usual_status).toBe('within');
   expect(provider?.activity?.steps_total?.value).toBe(6000);
   expect(provider).not.toHaveProperty('items');
   expect(provider).not.toHaveProperty('trends');
@@ -749,4 +756,43 @@ it('counts near-identical Intervals rides once and marks the date in daily_serie
   expect(result.data_quality.duplicate_ride_dates).toEqual([date]);
   expect(result.daily_series?.columns.at(-2)?.key).toBe('ride_load');
   expect(result.daily_series?.rows[0]).toEqual([date, 'fit', 54, true]);
+});
+
+it('leaves daily ride load unknown when an activity has no usable date', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-03-15T20:00:00Z'));
+  const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => 'synthetic');
+  vi.spyOn(metric, 'coachingContext').mockResolvedValue({
+    ...base,
+    daily_series: {
+      schema_version: '1.0' as const,
+      columns: [{ key: 'date' }],
+      rows: [[date]],
+    },
+    healthSectionStatus: 'omitted',
+  });
+  const api = new Intervals(metric);
+  vi.spyOn(api, 'contextProfile').mockRejectedValue(new Error('synthetic unavailable'));
+  vi.spyOn(api, 'contextActivities').mockResolvedValue([
+    {
+      id: 'dated',
+      type: 'Ride',
+      start_date: '2026-03-15T08:00:00Z',
+      start_date_local: '2026-03-15T00:00:00',
+      moving_time: 3600,
+      icu_training_load: 45,
+    },
+    {
+      id: 'undated',
+      type: 'Ride',
+      start_date_local: 'not-a-date',
+      moving_time: 1800,
+      icu_training_load: 10,
+    },
+  ]);
+  vi.spyOn(api, 'load').mockRejectedValue(new Error('synthetic unavailable'));
+  vi.spyOn(api, 'contextEvents').mockRejectedValue(new Error('synthetic unavailable'));
+
+  const result = await getCoachingContext({ metric, api, c: config }, input);
+  expect(result.daily_series?.rows[0]).toEqual([date, null, false]);
 });
