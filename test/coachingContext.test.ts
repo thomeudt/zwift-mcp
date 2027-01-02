@@ -3,6 +3,7 @@ import nock from 'nock';
 import { MetricCore } from '../src/adapters/metriccore.js';
 import { Intervals } from '../src/adapters/intervals.js';
 import { coachingContextOutput, getCoachingContext } from '../src/engine/coachingContext.js';
+import { coachingHealthContextSchema } from '../src/engine/healthContext.js';
 import { config } from './config.js';
 
 const date = '2026-03-15';
@@ -373,7 +374,10 @@ it('preserves authorized health separately when Intervals is disconnected', asyn
     .times(4)
     .reply(200, { connected: false });
 
-  const result = await getCoachingContext(clients(healthConfig), input);
+  const result = await getCoachingContext(clients(healthConfig), {
+    ...input,
+    health_detail: 'full',
+  });
   expect(result.health).toEqual(health);
   expect(result.readiness).toMatchObject({
     sleep_h: { value: 6, source: 'manual' },
@@ -449,4 +453,300 @@ it('distinguishes local opt-out and unspecified backend availability without inv
   expect(result).not.toHaveProperty('health');
   expect(result.data_quality.health.status).toBe('not_configured');
   expect(server.isDone()).toBe(true);
+});
+
+it('defaults to a compact health summary with the complete daily series', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-03-15T20:00:00Z'));
+  const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => 'synthetic');
+  const healthConfig = {
+    ...config,
+    METRICCORE_SCOPES: [...config.METRICCORE_SCOPES, 'health:read'],
+  };
+  const activityMetric = (value: number | null, unit: 'count' | 'kcal' | 'm') => ({
+    value,
+    observed_value: value,
+    unit,
+    coverage: 'partial' as const,
+    captured_interval_fraction: 0.1,
+    sample_count: 2,
+    excluded_sample_count: 0,
+    sources: [{ name: 'Apple Watch', bundle_identifier: 'example.bundle' }],
+    aggregation_method: 'single_source_non_overlapping_intervals' as const,
+  });
+  const recovery = {
+    sleeping_heart_rate_median_bpm: 52,
+    sleeping_heart_rate_p10_bpm: 48,
+    sleeping_heart_rate_sample_count: 16,
+    sleeping_hrv_sdnn_median_ms: 48,
+    sleeping_hrv_sample_count: 8,
+    sleeping_respiratory_rate_median: 14,
+    sleeping_respiratory_rate_sample_count: 5,
+    sleeping_spo2_median_percent: null,
+    sleeping_spo2_sample_count: 0,
+    sleeping_wrist_temperature_c: 33.2,
+    sleeping_wrist_temperature_sample_count: 3,
+  };
+  const sleep = {
+    sleep_start_at: '2026-03-15T00:00:00Z',
+    sleep_end_at: '2026-03-15T07:31:00Z',
+    total_sleep_minutes: 451,
+    sleep_opportunity_minutes: 470,
+    awake_after_sleep_onset_minutes: 19,
+    awakening_count: 2,
+    core_sleep_minutes: 240,
+    deep_sleep_minutes: 80,
+    rem_sleep_minutes: 131,
+    unspecified_sleep_minutes: 0,
+    conflicting_stage_minutes: 0,
+    sleep_efficiency_percent: 96,
+    sleep_midpoint: '2026-03-15T03:45:00Z',
+    sleep_duration_7d_average: 440,
+    sleep_duration_7d_valid_nights: 6,
+    sleep_deficit_7d_minutes: null,
+    sleep_goal_minutes: 480,
+  };
+  const health = coachingHealthContextSchema.parse({
+    sharing_enabled: true,
+    providers: [
+      {
+        provider: 'apple_health',
+        timezone: 'America/Los_Angeles',
+        items: [],
+        recovery,
+        sleep,
+        activity: {
+          steps_total: activityMetric(6000, 'count'),
+          active_energy_kcal: activityMetric(480, 'kcal'),
+          basal_energy_kcal: activityMetric(1400, 'kcal'),
+          walking_running_distance_m: activityMetric(4000, 'm'),
+          flights_climbed: activityMetric(8, 'count'),
+        },
+        body_composition: {
+          body_mass_kg: 79,
+          body_fat_percent: null,
+          resting_heart_rate_bpm: 51,
+          heart_rate_recovery_one_minute_bpm: null,
+        },
+        usual: {
+          total_sleep_minutes: {
+            usual_low: 420,
+            usual_high: 470,
+            usual_status: 'within',
+            valid_days: 22,
+          },
+        },
+        trends: [
+          {
+            date,
+            recovery,
+            total_sleep_minutes: 451,
+            resting_heart_rate_bpm: 51,
+            body_mass_kg: 79,
+            steps_total: 6000,
+            activity: {
+              steps_total: activityMetric(6000, 'count'),
+              active_energy_kcal: activityMetric(480, 'kcal'),
+              basal_energy_kcal: activityMetric(1400, 'kcal'),
+              walking_running_distance_m: activityMetric(4000, 'm'),
+              flights_climbed: activityMetric(8, 'count'),
+            },
+            usual: {
+              total_sleep_minutes: {
+                usual_low: 420,
+                usual_high: 470,
+                usual_status: 'within',
+                valid_days: 22,
+              },
+            },
+            watch_worn_day: 'yes',
+          },
+        ],
+        data_quality: {
+          sample_counts: { total_sleep_minutes: 1, sleeping_hrv_sdnn_median_ms: 8 },
+          sources: { steps_total: [{ name: 'Apple Watch', bundle_identifier: 'example.bundle' }] },
+          latest_by_metric: { steps_total: '2026-03-15T07:00:00Z' },
+          latest_measurement_at: '2026-03-15T07:00:00Z',
+          sleep_stage_conflict: false,
+          night_has_sleep_intervals: true,
+          stale: false,
+        },
+      },
+    ],
+  });
+  const columns = [
+    { key: 'date' },
+    { key: 'energy', group: 'subjective' },
+    { key: 'stress', group: 'subjective' },
+    { key: 'soreness', group: 'subjective' },
+    { key: 'discomfort', group: 'subjective' },
+    { key: 'manual_sleep', unit: 'h', group: 'subjective' },
+    { key: 'sleep_total', unit: 'min', group: 'health' },
+    { key: 'sleep_core', unit: 'min', group: 'health' },
+    { key: 'sleep_deep', unit: 'min', group: 'health' },
+    { key: 'sleep_rem', unit: 'min', group: 'health' },
+    { key: 'sleep_awake', unit: 'min', group: 'health' },
+    { key: 'awakenings', group: 'health' },
+    { key: 'hrv_sleep', unit: 'ms', group: 'health' },
+    { key: 'sleeping_hr', unit: 'bpm', group: 'health' },
+    { key: 'resting_hr', unit: 'bpm', group: 'health' },
+    { key: 'respiratory_rate', unit: 'breaths/min', group: 'health' },
+    { key: 'wrist_temperature', unit: 'degC', group: 'health' },
+    { key: 'steps', unit: 'count', group: 'health' },
+    { key: 'steps_source', group: 'health' },
+    { key: 'active_energy', unit: 'kcal', group: 'health' },
+    { key: 'active_energy_source', group: 'health' },
+    { key: 'weight', unit: 'kg', group: 'subjective' },
+    { key: 'weight_source', group: 'subjective' },
+    { key: 'sleep_hrv_samples', group: 'health' },
+    { key: 'sleep_stage_conflict', group: 'health' },
+    { key: 'steps_samples', group: 'health' },
+    { key: 'energy_samples', group: 'health' },
+    { key: 'watch_worn_day', group: 'health' },
+  ];
+  const dailySeries = {
+    schema_version: '1.0' as const,
+    columns,
+    rows: Array.from({ length: 28 }, (_, offset) => {
+      const rowDate = new Date(Date.UTC(2026, 2, 15 - 27 + offset)).toISOString().slice(0, 10);
+      const values: Record<string, unknown> = {
+        date: rowDate,
+        energy: 'fit',
+        stress: 'low',
+        soreness: null,
+        discomfort: null,
+        manual_sleep: null,
+        sleep_total: 451,
+        sleep_core: 240,
+        sleep_deep: 80,
+        sleep_rem: 131,
+        sleep_awake: 19,
+        awakenings: 2,
+        hrv_sleep: 48,
+        sleeping_hr: 52,
+        resting_hr: 51,
+        respiratory_rate: 14,
+        wrist_temperature: 33.2,
+        steps: 6000,
+        steps_source: 'watch',
+        active_energy: 480,
+        active_energy_source: 'watch',
+        weight: 79,
+        weight_source: 'manual',
+        sleep_hrv_samples: 8,
+        sleep_stage_conflict: false,
+        steps_samples: 2,
+        energy_samples: 2,
+        watch_worn_day: 'yes',
+      };
+      return columns.map((column) => values[column.key] ?? null);
+    }),
+  };
+  vi.spyOn(metric, 'coachingContext').mockResolvedValue({
+    ...base,
+    daily_series: dailySeries,
+    health,
+    healthSectionStatus: 'available',
+  });
+  const api = new Intervals(metric);
+  vi.spyOn(api, 'contextProfile').mockRejectedValue(new Error('synthetic unavailable'));
+  vi.spyOn(api, 'contextActivities').mockRejectedValue(new Error('synthetic unavailable'));
+  vi.spyOn(api, 'load').mockRejectedValue(new Error('synthetic unavailable'));
+  vi.spyOn(api, 'contextEvents').mockRejectedValue(new Error('synthetic unavailable'));
+
+  const summary = await getCoachingContext(
+    { metric, api, c: healthConfig },
+    { ...input, health_detail: 'summary' },
+  );
+  const provider = summary.health?.providers[0];
+  expect(provider?.sleep?.total_sleep_minutes).toBe(451);
+  expect(provider?.usual?.total_sleep_minutes?.valid_days).toBe(22);
+  expect(provider?.activity?.steps_total?.value).toBe(6000);
+  expect(provider).not.toHaveProperty('items');
+  expect(provider).not.toHaveProperty('trends');
+  expect(provider?.data_quality).not.toHaveProperty('sources');
+  expect(provider?.activity?.steps_total).not.toHaveProperty('sources');
+  expect(summary.daily_series?.rows).toHaveLength(28);
+  expect(summary.daily_series?.columns.at(-2)?.key).toBe('ride_load');
+  expect(
+    Buffer.byteLength(
+      JSON.stringify({ health: summary.health, daily_series: summary.daily_series }),
+    ),
+  ).toBeLessThan(12_000);
+  coachingContextOutput.parse(summary);
+
+  const full = await getCoachingContext(
+    { metric, api, c: healthConfig },
+    { ...input, health_detail: 'full' },
+  );
+  expect(full.health).toEqual(health);
+
+  const withoutHealthPermission = await getCoachingContext(
+    { metric, api, c: config },
+    { ...input, health_detail: 'full' },
+  );
+  expect(withoutHealthPermission).not.toHaveProperty('health');
+  expect(
+    withoutHealthPermission.daily_series?.columns.some((column) => column.group === 'health'),
+  ).toBe(false);
+  expect(withoutHealthPermission.daily_series?.columns).toContainEqual(
+    expect.objectContaining({ key: 'energy', group: 'subjective' }),
+  );
+});
+
+it('counts near-identical Intervals rides once and marks the date in daily_series', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-03-15T20:00:00Z'));
+  const metric = new MetricCore(config.METRICCORE_BASE_URL, async () => 'synthetic');
+  vi.spyOn(metric, 'coachingContext').mockResolvedValue({
+    ...base,
+    daily_series: {
+      schema_version: '1.0' as const,
+      columns: [{ key: 'date' }, { key: 'energy', group: 'subjective' }],
+      rows: [[date, 'fit']],
+    },
+    healthSectionStatus: 'omitted',
+  });
+  const api = new Intervals(metric);
+  vi.spyOn(api, 'contextProfile').mockRejectedValue(new Error('synthetic unavailable'));
+  vi.spyOn(api, 'contextActivities').mockResolvedValue([
+    {
+      id: 'kickr',
+      type: 'VirtualRide',
+      name: 'KICKR',
+      start_date: '2026-03-15T08:00:00Z',
+      start_date_local: '2026-03-15T00:00:00',
+      moving_time: 3600,
+      elapsed_time: 3700,
+      icu_training_load: null,
+    },
+    {
+      id: 'zwift',
+      type: 'VirtualRide',
+      name: 'Zwift',
+      start_date: '2026-03-15T08:01:00Z',
+      start_date_local: '2026-03-15T00:01:00',
+      moving_time: 3630,
+      elapsed_time: 3700,
+      icu_training_load: 44,
+    },
+    {
+      id: 'later',
+      type: 'Ride',
+      name: 'Outdoor',
+      start_date: '2026-03-15T12:00:00Z',
+      start_date_local: '2026-03-15T04:00:00',
+      moving_time: 1800,
+      elapsed_time: 1850,
+      icu_training_load: 10,
+    },
+  ]);
+  vi.spyOn(api, 'load').mockRejectedValue(new Error('synthetic unavailable'));
+  vi.spyOn(api, 'contextEvents').mockRejectedValue(new Error('synthetic unavailable'));
+
+  const result = await getCoachingContext({ metric, api, c: config }, input);
+  expect(result.cycling.recent_rides?.map((ride) => ride.id)).toHaveLength(2);
+  expect(result.data_quality.duplicate_ride_dates).toEqual([date]);
+  expect(result.daily_series?.columns.at(-2)?.key).toBe('ride_load');
+  expect(result.daily_series?.rows[0]).toEqual([date, 'fit', 54, true]);
 });

@@ -16,7 +16,7 @@ import {
   type ActualsV2,
   type PlanV2,
 } from '../engine/sessionV2.js';
-import { coachingHealthContextSchema } from '../engine/healthContext.js';
+import { coachingHealthContextSchema, dailySeriesSchema } from '../engine/healthContext.js';
 const str = z.string().optional(),
   num = z.number().optional(),
   bool = z.boolean().optional();
@@ -50,6 +50,7 @@ const coachingContext = z.object({
   }),
   readiness: object,
   health: coachingHealthContextSchema.optional(),
+  daily_series: dailySeriesSchema.optional(),
   strength: object,
   cycling: z.looseObject({
     planner_ftp: z.object({
@@ -74,8 +75,31 @@ const coachingContext = z.object({
     duplicate_dates: z.array(object).nullable(),
     invalid_records: z.array(object),
     limitations: z.array(z.string()),
+    ignored_health_fields: z.array(z.string()).optional(),
   }),
 });
+
+function ignoredHealthFieldNames(input: unknown, parsed: unknown, path = 'health'): string[] {
+  if (Array.isArray(input) && Array.isArray(parsed)) {
+    return input.flatMap((value, index) =>
+      ignoredHealthFieldNames(value, parsed[index], `${path}[]`),
+    );
+  }
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed)
+  )
+    return [];
+  return Object.entries(input).flatMap(([key, value]) => {
+    const childPath = `${path}.${key}`;
+    if (!Object.hasOwn(parsed, key)) return [childPath];
+    return ignoredHealthFieldNames(value, (parsed as Record<string, unknown>)[key], childPath);
+  });
+}
 const dailyConflict =
   'Daily plan conflict. Read the plan again, show the differences, and reapply the change before saving. No changes were made.';
 export const gymSet = z.strictObject({
@@ -398,19 +422,32 @@ export class MetricCore {
     const health =
       raw.health === undefined ? undefined : coachingHealthContextSchema.safeParse(raw.health);
     const invalidHealth = health !== undefined && !health.success;
+    const dailySeries =
+      raw.daily_series === undefined ? undefined : dailySeriesSchema.safeParse(raw.daily_series);
+    const invalidDailySeries = dailySeries !== undefined && !dailySeries.success;
+    const ignoredFields =
+      health?.success && raw.health !== undefined
+        ? [...new Set(ignoredHealthFieldNames(raw.health, health.data))].sort()
+        : [];
     const sanitized = { ...raw };
     if (health?.success) sanitized.health = health.data;
-    else if (invalidHealth) {
-      delete sanitized.health;
-      const quality = object.parse(sanitized.data_quality);
-      sanitized.data_quality = {
-        ...quality,
-        limitations: [
-          ...z.array(z.string()).parse(quality.limitations),
-          'Health observations were omitted because the upstream health section was invalid.',
-        ],
-      };
-    }
+    else if (invalidHealth) delete sanitized.health;
+    if (dailySeries?.success) sanitized.daily_series = dailySeries.data;
+    else if (invalidDailySeries) delete sanitized.daily_series;
+    const quality = object.parse(sanitized.data_quality);
+    const limitations = z.array(z.string()).parse(quality.limitations);
+    if (invalidHealth)
+      limitations.push(
+        'Health observations were omitted because the upstream health section was invalid.',
+      );
+    if (invalidDailySeries)
+      limitations.push('MetricCore daily_series was omitted because it failed validation.');
+    delete quality.ignored_health_fields;
+    sanitized.data_quality = {
+      ...quality,
+      limitations,
+      ...(ignoredFields.length > 0 && { ignored_health_fields: ignoredFields }),
+    };
     const result = coachingContext.parse(sanitized);
     if (
       result.as_of !== date ||

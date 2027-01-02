@@ -63,7 +63,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('preserves the valid additive health section and discards unknown health fields', async () => {
+it('preserves valid health, reports unknown field names, and discards their values', async () => {
   const server = nock(config.METRICCORE_BASE_URL)
     .get('/api/training/coaching-context')
     .query(true)
@@ -95,6 +95,11 @@ it('preserves the valid additive health section and discards unknown health fiel
   const result = await client().coachingContext(date, 7, 7, 'Europe/Berlin');
   expect(result.health).toEqual(health);
   expect(result.healthSectionStatus).toBe('available');
+  expect(result.data_quality.ignored_health_fields).toEqual([
+    'health.providers[].items[].measurements[].external_id',
+    'health.providers[].items[].raw_observation',
+    'health.sync_epoch',
+  ]);
   const serialized = JSON.stringify(result);
   for (const secret of [
     'private-account',
@@ -103,6 +108,27 @@ it('preserves the valid additive health section and discards unknown health fiel
     'private-external-id',
   ])
     expect(serialized).not.toContain(secret);
+  expect(server.isDone()).toBe(true);
+});
+
+it('omits only an invalid daily series and reports why', async () => {
+  const server = nock(config.METRICCORE_BASE_URL)
+    .get('/api/training/coaching-context')
+    .query(true)
+    .reply(200, {
+      ...base,
+      daily_series: {
+        schema_version: '1.0',
+        columns: [{ key: 'date' }, { key: 'date' }],
+        rows: [[date, date]],
+      },
+    });
+  const result = await client().coachingContext(date, 7, 7, 'Europe/Berlin');
+  expect(result).not.toHaveProperty('daily_series');
+  expect(result.as_of).toBe(date);
+  expect(result.data_quality.limitations).toContain(
+    'MetricCore daily_series was omitted because it failed validation.',
+  );
   expect(server.isDone()).toBe(true);
 });
 

@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest';
-import { coachingHealthContextSchema, healthContextState } from '../src/engine/healthContext.js';
+import {
+  coachingHealthContextSchema,
+  dailySeriesSchema,
+  healthContextState,
+} from '../src/engine/healthContext.js';
 
 const source = { name: 'Apple Watch', bundle_identifier: 'example.bundle', version: '1' };
 const common = {
@@ -137,13 +141,14 @@ it('preserves supported measurements, sleep windows, providers and quality field
     ],
   });
   expect(parsed.providers).toHaveLength(2);
-  expect(parsed.providers[0]?.items[0]?.measurements).toHaveLength(6);
+  const parsedItems = parsed.providers[0]?.items ?? [];
+  expect(parsedItems[0]?.measurements).toHaveLength(6);
   expect(
-    parsed.providers[0]?.items[0]?.measurements
+    parsedItems[0]?.measurements
       .slice(-2)
       .map((item) => (item.metric === 'sleep_analysis' ? item.window_type : undefined)),
   ).toEqual(['overnight', 'calendar_day']);
-  expect(parsed.providers[0]?.items[0]?.measurements[5]).toMatchObject({
+  expect(parsedItems[0]?.measurements[5]).toMatchObject({
     coverage: 'partial',
     stale: true,
   });
@@ -221,10 +226,9 @@ it('round-trips full synthetic 7, 28 and 90 day windows without truncating obser
     });
     const serialized = JSON.stringify(context);
     const restored = coachingHealthContextSchema.parse(JSON.parse(serialized));
-    expect(restored.providers[0]?.items).toHaveLength(days);
-    expect(restored.providers[0]?.items.flatMap((item) => item.measurements)).toHaveLength(
-      days * 6,
-    );
+    const restoredItems = restored.providers[0]?.items ?? [];
+    expect(restoredItems).toHaveLength(days);
+    expect(restoredItems.flatMap((item) => item.measurements)).toHaveLength(days * 6);
     sizes.push(Buffer.byteLength(serialized));
   }
   expect(sizes[0]).toBeLessThan(sizes[1]!);
@@ -266,4 +270,40 @@ it('distinguishes configuration, historical omission, unknown availability and o
     has_partial_observations: true,
     has_stale_observations: true,
   });
+});
+
+it('validates daily-series shape and retains unknown columns', () => {
+  const series = {
+    schema_version: '1.0',
+    columns: [
+      { key: 'date' },
+      { key: 'sleep_total', unit: 'min', group: 'health' },
+      { key: 'future_metric', group: 'future', vendor_field: 'retained' },
+    ],
+    rows: [
+      ['2027-01-01', 451, 'a'],
+      ['2027-01-02', null, 'b'],
+    ],
+  };
+  expect(dailySeriesSchema.parse(series)).toEqual(series);
+});
+
+it.each([
+  {
+    columns: [{ key: 'date' }, { key: 'date' }],
+    rows: [['2027-01-01', '2027-01-01']],
+  },
+  { columns: [{ key: 'date' }, { key: 'energy' }], rows: [['2027-01-01']] },
+  {
+    columns: [{ key: 'date' }],
+    rows: [['2027-01-02'], ['2027-01-01']],
+  },
+  {
+    columns: [{ key: 'date' }],
+    rows: Array.from({ length: 91 }, (_, index) => [
+      new Date(Date.UTC(2027, 0, index + 1)).toISOString().slice(0, 10),
+    ]),
+  },
+])('rejects malformed or oversized daily-series data', ({ columns, rows }) => {
+  expect(dailySeriesSchema.safeParse({ schema_version: '1.0', columns, rows }).success).toBe(false);
 });

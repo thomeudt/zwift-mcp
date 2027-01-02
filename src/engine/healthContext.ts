@@ -127,7 +127,7 @@ const activityMetric = z.object({
   captured_interval_fraction: z.number().finite().min(0).max(1),
   sample_count: count,
   excluded_sample_count: count,
-  sources: z.array(source),
+  sources: z.array(source).optional(),
   aggregation_method: z.literal('single_source_non_overlapping_intervals'),
 });
 const activity = z.object({
@@ -168,6 +168,13 @@ const baseline = z.object({
   confidence: z.enum(['building', 'limited', 'supported']),
   latest_measurement_at: z.iso.datetime({ offset: true }).nullable(),
 });
+const usualValue = z.object({
+  usual_low: nullableNumber,
+  usual_high: nullableNumber,
+  usual_status: z.enum(['within', 'below', 'above', 'building', 'missing']),
+  valid_days: count,
+});
+const usual = z.partialRecord(baselineMetric, usualValue);
 const qualityMetric = z.enum([
   ...baselineMetric.options,
   'sleeping_heart_rate_p10_bpm',
@@ -197,19 +204,24 @@ const trend = z.object({
   date: z.iso.date(),
   recovery,
   total_sleep_minutes: nullableNumber,
+  resting_heart_rate_bpm: nullableNumber.optional(),
   body_mass_kg: nullableNumber,
   steps_total: nullableNumber,
+  activity: activity.partial().optional(),
+  usual: usual.optional(),
+  watch_worn_day: z.enum(['yes', 'partial', 'no']).nullable().optional(),
 });
 
 const providerHealthSummary = z.object({
   provider: z.string().min(1).max(100),
   timezone,
-  items: z.array(dailyHealthSummary).max(90),
+  items: z.array(dailyHealthSummary).max(90).optional(),
   recovery: recovery.optional(),
   sleep: sleep.optional(),
-  activity: activity.optional(),
+  activity: activity.partial().optional(),
   body_composition: bodyComposition.optional(),
   baselines: z.partialRecord(baselineMetric, z.array(baseline).max(3)).optional(),
+  usual: usual.optional(),
   trends: z.array(trend).max(28).optional(),
   data_quality: dataQuality.optional(),
 });
@@ -218,6 +230,66 @@ export const coachingHealthContextSchema = z.object({
   sharing_enabled: z.literal(true),
   providers: z.array(providerHealthSummary),
 });
+
+const dailySeriesColumn = z.looseObject({
+  key: z.string().min(1),
+  group: z.string().optional(),
+  unit: z.string().optional(),
+});
+
+export const dailySeriesSchema = z
+  .looseObject({
+    schema_version: z.literal('1.0'),
+    columns: z.array(dailySeriesColumn).min(1),
+    rows: z.array(z.array(z.unknown())).max(90),
+  })
+  .superRefine((series, context) => {
+    const keys = series.columns.map((column) => column.key);
+    if (new Set(keys).size !== keys.length) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Column keys must be unique.',
+        path: ['columns'],
+      });
+    }
+    const dateColumn = keys.indexOf('date');
+    if (dateColumn === -1) {
+      context.addIssue({
+        code: 'custom',
+        message: 'A date column is required.',
+        path: ['columns'],
+      });
+      return;
+    }
+    let previousDate: string | null = null;
+    series.rows.forEach((row, index) => {
+      if (row.length !== keys.length) {
+        context.addIssue({
+          code: 'custom',
+          message: 'Row length must match the column count.',
+          path: ['rows', index],
+        });
+        return;
+      }
+      const currentDate = z.iso.date().safeParse(row[dateColumn]);
+      if (!currentDate.success) {
+        context.addIssue({
+          code: 'custom',
+          message: 'Each row must contain a valid date.',
+          path: ['rows', index, dateColumn],
+        });
+        return;
+      }
+      if (previousDate !== null && currentDate.data <= previousDate) {
+        context.addIssue({
+          code: 'custom',
+          message: 'Rows must be ordered by ascending date.',
+          path: ['rows', index, dateColumn],
+        });
+      }
+      previousDate = currentDate.data;
+    });
+  });
 
 export type CoachingHealthContext = z.infer<typeof coachingHealthContextSchema>;
 
@@ -242,14 +314,16 @@ export function healthContextState(
   has_partial_observations: boolean;
   has_stale_observations: boolean;
 } {
-  const measurements = health?.providers.flatMap((provider) =>
-    provider.items.flatMap((item) => item.measurements),
+  const measurements = health?.providers.flatMap(
+    (provider) => provider.items?.flatMap((item) => item.measurements) ?? [],
   );
   const extended = health?.providers.filter(
     (provider) =>
       Object.values(provider.body_composition ?? {}).some((value) => value !== null) ||
       typeof provider.sleep?.total_sleep_minutes === 'number' ||
-      Object.values(provider.activity ?? {}).some((item) => item.observed_value !== null),
+      Object.values(provider.activity ?? {}).some(
+        (item) => item?.observed_value !== null && item?.observed_value !== undefined,
+      ),
   );
   const has_current_observations =
     (measurements?.some((measurement) => !measurement.stale) ?? false) ||
@@ -257,7 +331,7 @@ export function healthContextState(
   const has_partial_observations =
     (measurements?.some((measurement) => measurement.coverage === 'partial') ?? false) ||
     (extended?.some((provider) =>
-      Object.values(provider.activity ?? {}).some((item) => item.coverage === 'partial'),
+      Object.values(provider.activity ?? {}).some((item) => item?.coverage === 'partial'),
     ) ??
       false);
   const has_stale_observations =
