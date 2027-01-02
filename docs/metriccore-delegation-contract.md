@@ -128,6 +128,26 @@ ignored by MCP.
 
 ## Coaching health observations
 
+The additive v1.1 provider section can also contain backend-derived `recovery`,
+`sleep`, `activity`, `body_composition`, `baselines`, `trends` (at most 28 daily
+points) and `data_quality`. The existing daily items and six legacy measurements
+remain unchanged. MCP validates fixed field names, units, nullable missing
+values and reference/quality metadata, strips raw and unallowlisted fields, and
+never calculates a second baseline or activity total. The same `health:read`,
+current-reference and independent coaching-sharing gates apply.
+
+References use prior 7/14/28 local days, excluding today, with explicit minimum
+coverage and median/MAD. Wrist temperature is not core temperature; HRV is SDNN.
+Partial activity exposes recorded intervals, not a claim of low activity or an
+exact whole-day total. Keep cycling, strength, recovery and lifestyle separate;
+do not add overlapping activity/training energy, create a readiness score or
+issue automatic training clearance. Individual sleep goals are configured in
+MetricCore, not inferred by MCP.
+
+Deploy the approved backend first, then MCP. No production identity settings or
+deployment are changed by this increment; existing tokens without `health:read`
+continue to receive no health section.
+
 Health observations are an optional additive section in
 `GET /api/training/coaching-context`, not a second API request. MetricCore must
 return it only for a valid delegated token with `health:read`, enabled

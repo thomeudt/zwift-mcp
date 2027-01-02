@@ -84,10 +84,134 @@ const dailyHealthSummary = z.object({
   stale: z.array(healthMetric),
 });
 
+const nullableNumber = z.number().finite().nullable();
+const count = z.number().int().nonnegative();
+const recovery = z.object({
+  sleeping_heart_rate_median_bpm: nullableNumber,
+  sleeping_heart_rate_p10_bpm: nullableNumber,
+  sleeping_heart_rate_sample_count: count,
+  sleeping_hrv_sdnn_median_ms: nullableNumber,
+  sleeping_hrv_sample_count: count,
+  sleeping_respiratory_rate_median: nullableNumber,
+  sleeping_respiratory_rate_sample_count: count,
+  sleeping_spo2_median_percent: nullableNumber,
+  sleeping_spo2_sample_count: count,
+  sleeping_wrist_temperature_c: nullableNumber,
+  sleeping_wrist_temperature_sample_count: count,
+  sleeping_wrist_temperature_deviation_c: nullableNumber.optional(),
+});
+const sleep = z.object({
+  sleep_start_at: z.iso.datetime({ offset: true }).nullable(),
+  sleep_end_at: z.iso.datetime({ offset: true }).nullable(),
+  total_sleep_minutes: nullableNumber,
+  sleep_opportunity_minutes: nullableNumber,
+  awake_after_sleep_onset_minutes: nullableNumber,
+  awakening_count: count.nullable(),
+  core_sleep_minutes: nullableNumber,
+  deep_sleep_minutes: nullableNumber,
+  rem_sleep_minutes: nullableNumber,
+  unspecified_sleep_minutes: nullableNumber,
+  conflicting_stage_minutes: z.number().finite().nonnegative(),
+  sleep_efficiency_percent: nullableNumber,
+  sleep_midpoint: z.iso.datetime({ offset: true }).nullable(),
+  sleep_duration_7d_average: nullableNumber.optional(),
+  sleep_duration_7d_valid_nights: count.max(7).optional(),
+  sleep_deficit_7d_minutes: nullableNumber,
+  sleep_goal_minutes: nullableNumber.optional(),
+});
+const activityMetric = z.object({
+  value: nullableNumber,
+  observed_value: nullableNumber,
+  unit: z.enum(['count', 'kcal', 'm']),
+  coverage: z.enum(['complete', 'partial', 'missing']),
+  captured_interval_fraction: z.number().finite().min(0).max(1),
+  sample_count: count,
+  excluded_sample_count: count,
+  sources: z.array(source),
+  aggregation_method: z.literal('single_source_non_overlapping_intervals'),
+});
+const activity = z.object({
+  steps_total: activityMetric.extend({ unit: z.literal('count') }),
+  active_energy_kcal: activityMetric.extend({ unit: z.literal('kcal') }),
+  basal_energy_kcal: activityMetric.extend({ unit: z.literal('kcal') }),
+  walking_running_distance_m: activityMetric.extend({ unit: z.literal('m') }),
+  flights_climbed: activityMetric.extend({ unit: z.literal('count') }),
+});
+const bodyComposition = z.object({
+  body_mass_kg: nullableNumber,
+  body_fat_percent: nullableNumber,
+  resting_heart_rate_bpm: nullableNumber,
+  heart_rate_recovery_one_minute_bpm: nullableNumber,
+});
+const baselineMetric = z.enum([
+  'sleeping_hrv_sdnn_median_ms',
+  'sleeping_heart_rate_median_bpm',
+  'resting_heart_rate_bpm',
+  'sleeping_respiratory_rate_median',
+  'sleeping_wrist_temperature_c',
+  'total_sleep_minutes',
+  'sleep_midpoint_minutes',
+  'steps_total',
+  'body_mass_kg',
+]);
+const baseline = z.object({
+  current_value: nullableNumber,
+  baseline_value: nullableNumber,
+  deviation_absolute: nullableNumber,
+  deviation_percent: nullableNumber,
+  median_absolute_deviation: nullableNumber,
+  trend: z.enum(['rising', 'falling', 'stable', 'insufficient_data']),
+  baseline_window_days: z.union([z.literal(7), z.literal(14), z.literal(28)]),
+  valid_days: count,
+  sample_count: count,
+  coverage: z.number().finite().min(0).max(1),
+  confidence: z.enum(['building', 'limited', 'supported']),
+  latest_measurement_at: z.iso.datetime({ offset: true }).nullable(),
+});
+const qualityMetric = z.enum([
+  ...baselineMetric.options,
+  'sleeping_heart_rate_p10_bpm',
+  'sleeping_spo2_median_percent',
+  'body_fat_percent',
+  'heart_rate_recovery_one_minute_bpm',
+  'active_energy_kcal',
+  'basal_energy_kcal',
+  'walking_running_distance_m',
+  'flights_climbed',
+]);
+const dataQuality = z.object({
+  sample_counts: z.partialRecord(qualityMetric, count),
+  sources: z.partialRecord(qualityMetric, z.array(source)).optional(),
+  latest_by_metric: z
+    .partialRecord(qualityMetric, z.iso.datetime({ offset: true }).nullable())
+    .optional(),
+  latest_measurement_at: z.iso.datetime({ offset: true }).nullable(),
+  sleep_stage_conflict: z.boolean(),
+  night_has_sleep_intervals: z.boolean(),
+  stale: z.boolean().optional(),
+  sample_confidence: z
+    .partialRecord(qualityMetric, z.enum(['missing', 'limited', 'recorded']))
+    .optional(),
+});
+const trend = z.object({
+  date: z.iso.date(),
+  recovery,
+  total_sleep_minutes: nullableNumber,
+  body_mass_kg: nullableNumber,
+  steps_total: nullableNumber,
+});
+
 const providerHealthSummary = z.object({
   provider: z.string().min(1).max(100),
   timezone,
   items: z.array(dailyHealthSummary).max(90),
+  recovery: recovery.optional(),
+  sleep: sleep.optional(),
+  activity: activity.optional(),
+  body_composition: bodyComposition.optional(),
+  baselines: z.partialRecord(baselineMetric, z.array(baseline).max(3)).optional(),
+  trends: z.array(trend).max(28).optional(),
+  data_quality: dataQuality.optional(),
 });
 
 export const coachingHealthContextSchema = z.object({
@@ -121,10 +245,24 @@ export function healthContextState(
   const measurements = health?.providers.flatMap((provider) =>
     provider.items.flatMap((item) => item.measurements),
   );
-  const has_current_observations = measurements?.some((measurement) => !measurement.stale) ?? false;
+  const extended = health?.providers.filter(
+    (provider) =>
+      Object.values(provider.body_composition ?? {}).some((value) => value !== null) ||
+      typeof provider.sleep?.total_sleep_minutes === 'number' ||
+      Object.values(provider.activity ?? {}).some((item) => item.observed_value !== null),
+  );
+  const has_current_observations =
+    (measurements?.some((measurement) => !measurement.stale) ?? false) ||
+    (extended?.some((provider) => provider.data_quality?.stale === false) ?? false);
   const has_partial_observations =
-    measurements?.some((measurement) => measurement.coverage === 'partial') ?? false;
-  const has_stale_observations = measurements?.some((measurement) => measurement.stale) ?? false;
+    (measurements?.some((measurement) => measurement.coverage === 'partial') ?? false) ||
+    (extended?.some((provider) =>
+      Object.values(provider.activity ?? {}).some((item) => item.coverage === 'partial'),
+    ) ??
+      false);
+  const has_stale_observations =
+    (measurements?.some((measurement) => measurement.stale) ?? false) ||
+    (extended?.some((provider) => provider.data_quality?.stale === true) ?? false);
 
   const status: HealthContextState = !configured
     ? 'not_configured'
@@ -134,7 +272,7 @@ export function healthContextState(
         ? 'invalid_upstream_data'
         : !health
           ? 'unavailable_unspecified'
-          : !measurements?.length
+          : !measurements?.length && !extended?.length
             ? 'sharing_enabled_no_observations'
             : has_partial_observations
               ? 'partial_observations'
