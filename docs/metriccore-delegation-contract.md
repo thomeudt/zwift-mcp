@@ -178,6 +178,21 @@ All routes return JSON objects, including successful deletes. Errors must not
 include credentials. `404` for an unlinked integration should not silently
 select a global account.
 
+## Actual-set RIR bounds
+
+The optional `rir_at_least` boolean belongs only to actual v2 sets and requires
+a numeric `rir`. True means a lower bound: `rir: 4` is displayed as `RIR 4+`,
+not an exact value or an automatic progression signal. Missing RIR is unknown.
+False and absence are preserved without inventing a flag for older servers.
+
+On `save_actuals_v2`, unrelated edits preserve the existing flag. When RIR
+changes, copied flags are removed unless the user explicitly supplied the new
+flag and the set ID is included in `explicit_rir_flag_set_ids`. MCP rereads
+the current day and checks its revision when a submitted flag may need this
+comparison. MetricCore must persist the resulting full-day snapshot unchanged;
+the updated MetricCore backend and this MCP version must both be deployed before
+the Watch app first records bounded RIR.
+
 ## Planner record system of record
 
 Planner FTP settings, generated workout documents, and scheduled-workout

@@ -128,17 +128,26 @@ export const actualSessionV2 = z.strictObject({
     .optional(),
   sets: z
     .array(
-      z.strictObject({
-        set_id: id,
-        ...refs,
-        recorded_name: z.string().min(1).max(500).nullable(),
-        type: setType.optional(),
-        reps: number.optional(),
-        load: load.optional(),
-        rir: number.optional(),
-        tempo: text.optional(),
-        notes: text.optional(),
-      }),
+      z
+        .strictObject({
+          set_id: id,
+          ...refs,
+          recorded_name: z.string().min(1).max(500).nullable(),
+          type: setType.optional(),
+          reps: number.optional(),
+          load: load.optional(),
+          rir: number.optional(),
+          rir_at_least: z
+            .boolean()
+            .optional()
+            .describe('True means RIR is a lower bound, e.g. 4 means 4+, not an exact 4.'),
+          tempo: text.optional(),
+          notes: text.optional(),
+        })
+        .refine((set) => set.rir_at_least === undefined || typeof set.rir === 'number', {
+          path: ['rir_at_least'],
+          message: 'rir_at_least requires a numeric rir.',
+        }),
     )
     .max(2000),
 });
